@@ -201,9 +201,6 @@ fn is_loopback_origin(origin: &HeaderValue) -> bool {
     let Ok(s) = origin.to_str() else {
         return false;
     };
-    if matches!(s, "tauri://localhost" | "https://tauri.localhost") {
-        return true;
-    }
     let rest = s
         .strip_prefix("http://")
         .or_else(|| s.strip_prefix("https://"));
@@ -229,7 +226,7 @@ fn extract_bearer(headers: &HeaderMap) -> Option<&str> {
 /// - Always allow requests carrying a valid `admin_token` Bearer token (constant-time verified).
 ///   `mcp_token` and `node_token` are strictly rejected on `/api/*` when isolated.
 /// - Otherwise allow only direct local loopback requests (no `X-Forwarded-For`, loopback `Host`,
-///   and absent or loopback `Origin`), keeping the embedded console and Tauri app seamless while
+///   and absent or loopback `Origin`), keeping the embedded console seamless while
 ///   blocking cross-origin CSRF, DNS rebinding, and unauthenticated remote/proxied access.
 async fn require_local_or_bearer(
     State(state): State<HubState>,
