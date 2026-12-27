@@ -1,5 +1,6 @@
 #![recursion_limit = "256"]
 
+pub mod determinism;
 pub mod guard;
 
 use anyhow::{bail, Result};
@@ -81,12 +82,13 @@ pub fn desktop_tool_schemas() -> Vec<Value> {
             }),
             json!({
                 "name": "desktop_click",
-                "description": "Click a desktop UI element identified by its @snapshot:eN ref from desktop_snapshot. Set return_snapshot=true or return_screenshot=true to observe the updated window in the same turn.",
+                "description": "Click (or double/right/triple-click, hover, or focus) a desktop UI element identified by its @snapshot:eN ref from desktop_snapshot. Set return_snapshot=true or return_screenshot=true to observe the updated window in the same turn.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
                         "node": { "type": "string" },
                         "ref_id": { "type": "string", "description": "Element ref e.g. '@s8f3k2p9:e8'" },
+                        "kind": { "type": "string", "enum": ["click", "double_click", "right_click", "triple_click", "hover", "focus"], "default": "click", "description": "Pointer/focus action kind (default 'click')" },
                         "headed": { "type": "boolean", "default": false, "description": "Bring window to foreground before clicking" },
                         "return_snapshot": { "type": "boolean", "default": false, "description": "Wait briefly and return a fresh accessibility snapshot in the same call" },
                         "return_screenshot": { "type": "boolean", "default": false, "description": "Wait briefly and return a fresh window screenshot in the same call" },
@@ -114,6 +116,7 @@ pub fn desktop_tool_schemas() -> Vec<Value> {
                         "node": { "type": "string" },
                         "ref_id": { "type": "string" },
                         "text": { "type": "string" },
+                        "verify_readback": { "type": "boolean", "default": true, "description": "Verify written value via live readback within 600ms (skipped for password fields)" },
                         "headed": { "type": "boolean", "default": false, "description": "Bring window to foreground before typing" },
                         "return_snapshot": { "type": "boolean", "default": false },
                         "return_screenshot": { "type": "boolean", "default": false },
@@ -194,7 +197,7 @@ pub fn desktop_tool_schemas() -> Vec<Value> {
                         "button": { "type": "string", "enum": ["left", "right", "middle"], "default": "left" },
                         "count": { "type": "integer", "default": 1, "minimum": 1, "maximum": 3 },
                         "modifiers": { "type": "array", "items": { "type": "string", "enum": ["shift", "ctrl", "alt", "meta", "cmd"] } },
-                        "headed": { "type": "boolean", "default": true, "description": "Focus/raise target window before clicking (default true)" },
+                        "headed": { "type": "boolean", "default": true, "description": "True (default): physical screen-absolute click after raising window. False: background window-relative click via window_id without stealing focus." },
                         "return_screenshot": { "type": "boolean", "default": false, "description": "Return updated window screenshot after clicking" },
                         "return_snapshot": { "type": "boolean", "default": false },
                         "post_action_wait_ms": { "type": "integer", "default": 500, "minimum": 0, "maximum": 5000 },
@@ -318,7 +321,7 @@ pub fn desktop_tool_schemas() -> Vec<Value> {
             }),
             json!({
                 "name": "desktop_batch",
-                "description": "Execute a deterministic sequence of up to 12 desktop actions and inline assertions in a single MCP turn (open_app, focus_window, click, click_text, click_at, drag, swipe, type, input_paste, press, scroll_at, wait, expect_text, expect_gone). Supports dry_run=true to validate steps without dispatching input.",
+                "description": "Execute a deterministic sequence of up to 12 desktop actions and inline assertions in a single MCP turn (open_app, focus_window, click, double_click, right_click, triple_click, hover, focus, click_text, click_at, drag, swipe, type, set_value, clear, select, check, uncheck, toggle, expand, collapse, scroll_to, input_paste, press, scroll_at, wait, expect_text, expect_gone). Includes automatic stall/loop protection and dry_run=true validation.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -329,13 +332,17 @@ pub fn desktop_tool_schemas() -> Vec<Value> {
                         "virtual_display": { "type": "boolean", "default": false, "description": "Default VirtualDisplay flag inherited by steps (Android)" },
                         "headed": { "type": "boolean", "default": false },
                         "dry_run": { "type": "boolean", "default": false, "description": "Validate step syntax and target window without sending any real input" },
+                        "disable_loop_guard": { "type": "boolean", "default": false, "description": "Disable automatic consecutive no-change / repeated-state loop halting" },
                         "steps": {
                             "type": "array",
                             "maxItems": 12,
                             "items": {
                                 "type": "object",
                                 "properties": {
-                                    "action": { "type": "string", "enum": ["open_app", "focus_window", "click", "click_text", "click_at", "drag", "swipe", "type", "input_paste", "press", "scroll_at", "wait", "expect_text", "expect_gone"] },
+                                    "action": { "type": "string", "enum": ["open_app", "focus_window", "click", "double_click", "right_click", "triple_click", "hover", "focus", "click_text", "click_at", "drag", "swipe", "type", "set_value", "clear", "select", "check", "uncheck", "toggle", "expand", "collapse", "scroll_to", "input_paste", "press", "scroll_at", "wait", "expect_text", "expect_gone"] },
+                                    "kind": { "type": "string", "enum": ["click", "double_click", "right_click", "triple_click", "hover", "focus"] },
+                                    "value": { "type": "string" },
+                                    "verify_readback": { "type": "boolean" },
                                     "app": { "type": "string", "description": "Step-level app name or package (for open_app / focus_window)" },
                                     "target": { "type": "string", "description": "Step-level target app, package, or URI (for open_app / focus_window)" },
                                     "near_text": { "type": "string", "description": "Row anchor text for click_text (locate and click target on the same row)" },
@@ -440,6 +447,95 @@ pub fn desktop_tool_schemas() -> Vec<Value> {
                     "required": ["app"]
                 }
             }),
+            json!({
+                "name": "desktop_control",
+                "description": "Read or manipulate a specific desktop UI control by @snapshot:eN ref: get (property: text/value/title/bounds/role/states), set_value (with 600ms readback verification), clear, select, check, uncheck, toggle, expand, collapse, or scroll_to.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "node": { "type": "string" },
+                        "action": {
+                            "type": "string",
+                            "enum": ["get", "set_value", "clear", "select", "check", "uncheck", "toggle", "expand", "collapse", "scroll_to"]
+                        },
+                        "ref_id": { "type": "string", "description": "Element ref e.g. '@s8f3k2p9:e8'" },
+                        "property": {
+                            "type": "string",
+                            "enum": ["text", "value", "title", "bounds", "role", "states"],
+                            "default": "text",
+                            "description": "Property to read when action='get'"
+                        },
+                        "value": { "type": "string", "description": "Value to set (for set_value) or option to choose (for select)" },
+                        "verify_readback": { "type": "boolean", "default": true, "description": "Verify set_value via live readback within 600ms (skipped for password fields)" },
+                        "headed": { "type": "boolean", "default": false },
+                        "app": { "type": "string" },
+                        "window_id": { "type": "string" },
+                        "timeout_ms": { "type": "integer" },
+                        "return_snapshot": { "type": "boolean", "default": false },
+                        "return_screenshot": { "type": "boolean", "default": false },
+                        "post_action_wait_ms": { "type": "integer", "default": 350, "minimum": 0, "maximum": 5000 },
+                        "max_edge": { "type": "integer", "default": 1280, "minimum": 240, "maximum": 4096 },
+                        "jpeg_quality": { "type": "integer", "default": 72, "minimum": 20, "maximum": 95 },
+                        "grid": { "type": "boolean", "default": false },
+                        "crop": { "type": "array", "items": { "type": "integer", "minimum": 0, "maximum": 1000 }, "minItems": 4, "maxItems": 4 },
+                        "include_base64": { "type": "boolean", "default": false }
+                    },
+                    "required": ["action", "ref_id"]
+                }
+            }),
+            json!({
+                "name": "desktop_window",
+                "description": "Manage desktop windows and inspect displays/surfaces: minimize, maximize, restore, move (x,y), resize (width,height), list_displays, or list_surfaces.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "node": { "type": "string" },
+                        "action": {
+                            "type": "string",
+                            "enum": ["minimize", "maximize", "restore", "move", "resize", "list_displays", "list_surfaces"]
+                        },
+                        "app": { "type": "string" },
+                        "window_id": { "type": "string" },
+                        "x": { "type": "number", "description": "Target x coordinate for action='move'" },
+                        "y": { "type": "number", "description": "Target y coordinate for action='move'" },
+                        "width": { "type": "number", "description": "Target width for action='resize'" },
+                        "height": { "type": "number", "description": "Target height for action='resize'" },
+                        "headed": { "type": "boolean", "default": false, "description": "Allow foreground/focus interaction policy" },
+                        "return_snapshot": { "type": "boolean", "default": false },
+                        "return_screenshot": { "type": "boolean", "default": false },
+                        "post_action_wait_ms": { "type": "integer", "default": 300, "minimum": 0, "maximum": 5000 },
+                        "max_edge": { "type": "integer", "default": 1280, "minimum": 240, "maximum": 4096 },
+                        "jpeg_quality": { "type": "integer", "default": 72, "minimum": 20, "maximum": 95 },
+                        "grid": { "type": "boolean", "default": false },
+                        "crop": { "type": "array", "items": { "type": "integer", "minimum": 0, "maximum": 1000 }, "minItems": 4, "maxItems": 4 },
+                        "include_base64": { "type": "boolean", "default": false }
+                    },
+                    "required": ["action"]
+                }
+            }),
+            json!({
+                "name": "desktop_notifications",
+                "description": "List, invoke actions on, or dismiss OS desktop notifications: list, action, dismiss, dismiss_all.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "node": { "type": "string" },
+                        "action": {
+                            "type": "string",
+                            "enum": ["list", "action", "dismiss", "dismiss_all"]
+                        },
+                        "app": { "type": "string", "description": "Optional app filter (for list / dismiss / dismiss_all)" },
+                        "text": { "type": "string", "description": "Optional text filter (for list)" },
+                        "limit": { "type": "integer", "minimum": 1, "maximum": 100, "description": "Optional limit (for list)" },
+                        "index": { "type": "integer", "minimum": 0, "description": "0-based notification index (for action / dismiss)" },
+                        "action_name": { "type": "string", "description": "Notification button/action label (for action='action')" },
+                        "expected_app": { "type": "string", "description": "Identity guard: expected app name for action/dismiss" },
+                        "expected_title": { "type": "string", "description": "Identity guard: expected notification title for action/dismiss" },
+                        "headed": { "type": "boolean", "description": "Allow foreground/focus steal when interacting with notifications (default false for list, true for mutations)" }
+                    },
+                    "required": ["action"]
+                }
+            }),
         ]
     }
     #[cfg(not(feature = "embedded"))]
@@ -467,6 +563,9 @@ pub fn is_desktop_tool(name: &str) -> bool {
             | "desktop_list_apps"
             | "desktop_focus_window"
             | "desktop_close_app"
+            | "desktop_control"
+            | "desktop_window"
+            | "desktop_notifications"
     )
 }
 
@@ -1048,7 +1147,9 @@ fn capture_window_snapshot(
     )
     .ok()?;
     enrich_row_context(&mut snap);
+    determinism::redact_password_values(&mut snap);
     annotate_snapshot_density(&mut snap);
+    determinism::record_snapshot(&snap);
     Some(snap)
 }
 
@@ -1164,7 +1265,10 @@ fn attach_post_action_observation(
             ctx,
         ) {
             Ok(mut snap) => {
+                enrich_row_context(&mut snap);
+                determinism::redact_password_values(&mut snap);
                 annotate_snapshot_density(&mut snap);
+                determinism::record_snapshot(&snap);
                 result["post_snapshot"] = snap;
             }
             Err(e) => {
@@ -1199,6 +1303,176 @@ fn attach_post_action_observation(
 }
 
 #[cfg(feature = "embedded")]
+fn check_ref_live_states(
+    adapter: &dyn agent_desktop_core::adapter::PlatformAdapter,
+    ctx: &agent_desktop_core::context::CommandContext,
+    ref_id: &str,
+) -> Option<Vec<String>> {
+    let v = agent_desktop_core::commands::get::execute(
+        agent_desktop_core::commands::get::GetArgs {
+            ref_id: ref_id.to_string(),
+            property: agent_desktop_core::commands::get::GetProperty::States,
+            timeout_ms: Some(400),
+        },
+        adapter,
+        ctx,
+    )
+    .ok()?;
+    let arr = v.get("value")?.as_array()?;
+    Some(
+        arr.iter()
+            .filter_map(|x| x.as_str().map(|s| s.to_ascii_lowercase()))
+            .collect(),
+    )
+}
+
+#[cfg(feature = "embedded")]
+fn is_ref_password_field(
+    adapter: &dyn agent_desktop_core::adapter::PlatformAdapter,
+    ctx: &agent_desktop_core::context::CommandContext,
+    ref_id: &str,
+    cached: Option<&determinism::ElementFingerprint>,
+) -> bool {
+    if let Some(fp) = cached {
+        if fp.is_password {
+            return true;
+        }
+    }
+    if let Ok(v) = agent_desktop_core::commands::get::execute(
+        agent_desktop_core::commands::get::GetArgs {
+            ref_id: ref_id.to_string(),
+            property: agent_desktop_core::commands::get::GetProperty::Role,
+            timeout_ms: Some(300),
+        },
+        adapter,
+        ctx,
+    ) {
+        if let Some(role) = v.get("value").and_then(|x| x.as_str()) {
+            let rl = role.to_ascii_lowercase();
+            if rl.contains("password") || rl.contains("securetext") || rl.contains("secure_text") {
+                return true;
+            }
+        }
+    }
+    if let Some(states) = check_ref_live_states(adapter, ctx, ref_id) {
+        if states
+            .iter()
+            .any(|s| s == "protected" || s == "password" || s == "secure")
+        {
+            return true;
+        }
+    }
+    false
+}
+
+#[cfg(feature = "embedded")]
+fn preflight_ref_action(
+    ref_id: &str,
+    args: &Value,
+    pre_snap: Option<&Value>,
+    adapter: &dyn agent_desktop_core::adapter::PlatformAdapter,
+    ctx: &agent_desktop_core::context::CommandContext,
+    run_guard: bool,
+) -> Result<Option<determinism::ElementFingerprint>> {
+    determinism::ensure_ref_not_invalidated(ref_id)?;
+    let cached = determinism::lookup_fingerprint(ref_id);
+
+    if let Some(ref fp) = cached {
+        if fp.disabled && !guard::role_is_menuitem(&fp.role) {
+            let still_disabled = match check_ref_live_states(adapter, ctx, ref_id) {
+                Some(states) => states.iter().any(|s| s == "disabled" || s == "unavailable"),
+                None => true,
+            };
+            if still_disabled {
+                bail!(
+                    "[ELEMENT_DISABLED] Target element '{}' ({} '{}') is currently disabled. Satisfy prerequisites or call desktop_snapshot to re-check before interacting.",
+                    ref_id,
+                    fp.role,
+                    fp.name
+                );
+            }
+        }
+    }
+
+    if run_guard {
+        if let Some(snap) = pre_snap {
+            let mut target_ctx = guard::find_node_context_by_ref(snap, ref_id);
+            if let Some(ref fp) = cached {
+                if target_ctx.self_text.is_empty() && !fp.name.is_empty() {
+                    target_ctx.self_text = fp.name.clone();
+                }
+                if target_ctx.self_desc.is_empty() && !fp.description.is_empty() {
+                    target_ctx.self_desc = fp.description.clone();
+                }
+                if target_ctx.row_text.is_empty() && !fp.row_text.is_empty() {
+                    target_ctx.row_text = fp.row_text.clone();
+                }
+                target_ctx.is_password = target_ctx.is_password || fp.is_password;
+                if target_ctx.target_summary == ref_id && !fp.name.is_empty() {
+                    target_ctx.target_summary = fp.name.clone();
+                }
+            }
+            guard::check_or_err(snap, args, &target_ctx, None)?;
+        }
+    }
+
+    Ok(cached)
+}
+
+#[cfg(feature = "embedded")]
+fn verify_write_readback(
+    adapter: &dyn agent_desktop_core::adapter::PlatformAdapter,
+    ctx: &agent_desktop_core::context::CommandContext,
+    ref_id: &str,
+    expected: &str,
+    exact: bool,
+    is_password: bool,
+) -> Value {
+    if is_password {
+        return json!({
+            "verified": "skipped_password",
+            "elapsed_ms": 0
+        });
+    }
+    let start = std::time::Instant::now();
+    let delays = [80u64, 170, 350];
+    let mut last_actual: Option<String> = None;
+    for delay in delays {
+        std::thread::sleep(std::time::Duration::from_millis(delay));
+        let res = agent_desktop_core::commands::get::execute(
+            agent_desktop_core::commands::get::GetArgs {
+                ref_id: ref_id.to_string(),
+                property: agent_desktop_core::commands::get::GetProperty::Value,
+                timeout_ms: Some(300),
+            },
+            adapter,
+            ctx,
+        );
+        if let Ok(v) = res {
+            if let Some(actual) = v.get("value").and_then(|x| x.as_str()) {
+                let matched = if exact {
+                    actual == expected
+                } else {
+                    actual.contains(expected)
+                };
+                if matched {
+                    return json!({
+                        "verified": true,
+                        "elapsed_ms": start.elapsed().as_millis() as u64
+                    });
+                }
+                last_actual = Some(actual.chars().take(120).collect());
+            }
+        }
+    }
+    json!({
+        "verified": false,
+        "elapsed_ms": start.elapsed().as_millis() as u64,
+        "actual_preview": last_actual
+    })
+}
+
+#[cfg(feature = "embedded")]
 fn exec_single_desktop_step(
     tool: &str,
     args: &Value,
@@ -1207,22 +1481,45 @@ fn exec_single_desktop_step(
 ) -> Result<Value> {
     use agent_desktop_core::{
         commands::{
-            click, clipboard_get::{self, ClipboardGetArgs}, clipboard_set::{self, ClipboardSetArgs},
+            check, clear, click,
+            clipboard_get::{self, ClipboardGetArgs},
+            clipboard_set::{self, ClipboardSetArgs},
             close_app::{self, CloseAppArgs},
+            collapse,
+            dismiss_all_notifications::{self, DismissAllNotificationsArgs},
+            dismiss_notification::{self, DismissNotificationArgs},
+            double_click,
             drag::{self, DragArgs, DragEndpoint, WaitForScope},
+            expand,
             find::{self, FindArgs, FindFilterArgs, FindSelectionArgs},
+            focus,
             focus_window::{self, FocusWindowArgs},
-            helpers::RefArgs,
+            get::{self, GetArgs, GetProperty},
+            helpers::{AppArgs, RefArgs},
+            hover::{self, HoverArgs},
             list_apps::{self, ListAppsArgs},
+            list_displays,
+            list_notifications::{self, ListNotificationsArgs},
+            list_surfaces::{self, ListSurfacesArgs},
             list_windows::{self, ListWindowsArgs},
+            maximize, minimize,
             mouse_click::{self, MouseClickArgs},
             mouse_wheel::{self, MouseWheelArgs},
+            move_window::{self, MoveWindowArgs},
+            notification_action::{self, NotificationActionArgs},
             press::{self, PressArgs},
+            resize_window::{self, ResizeWindowArgs},
+            restore, right_click,
             screenshot::{self, ScreenshotArgs},
+            scroll_to,
+            select::{self, SelectArgs},
+            set_value::{self, SetValueArgs},
             snapshot::{self, SnapshotArgs},
+            toggle, triple_click,
             type_text::{self, TypeArgs},
+            uncheck,
         },
-        ClipboardFormat, InteractionPolicy, SnapshotSurface,
+        ClipboardFormat, DeliverySemantics, InteractionPolicy, SnapshotSurface,
     };
     use anyhow::Context;
 
@@ -1231,7 +1528,21 @@ fn exec_single_desktop_step(
     let screen = args.get("screen").and_then(|v| v.as_u64()).map(|n| n as usize);
     let headed = args.get("headed").and_then(|v| v.as_bool()).unwrap_or(false);
 
+    let ref_id_for_err = args.get("ref_id").and_then(|v| v.as_str()).map(String::from);
     let map_err = |err: agent_desktop_core::AppError| -> anyhow::Error {
+        let ae = err.into_adapter_error();
+        let code = ae.code.as_str();
+        let delivery_note = if matches!(
+            ae.disposition,
+            DeliverySemantics::DeliveryUncertain | DeliverySemantics::DeliveredUnverified
+        ) {
+            if let Some(ref rid) = ref_id_for_err {
+                determinism::invalidate_snapshot_for_ref(rid);
+            }
+            " | [DELIVERY_UNCERTAIN: retry=unsafe] Action may have already been delivered to the OS. Do NOT blindly retry; call desktop_snapshot or desktop_screenshot to inspect live UI state first."
+        } else {
+            ""
+        };
         if tool == "desktop_press" {
             let focused = describe_focused_window(adapter_ref);
             let has_target = window_id.is_some() || app.is_some();
@@ -1240,21 +1551,23 @@ fn exec_single_desktop_step(
             } else if !headed {
                 "Target window may not hold keyboard focus in background mode. Retry with 'headed: true' alongside 'window_id'/'app' to bring it to foreground and focus before pressing."
             } else {
-                err.suggestion()
+                ae.suggestion
+                    .as_deref()
                     .unwrap_or("Check that the target window is visible and accepts keyboard input.")
             };
             return anyhow::anyhow!(
-                "[{}] {} | Current focused window: ({}) | Hint: {}",
-                err.code(),
-                err,
+                "[{}] {} | Current focused window: ({}) | Hint: {}{}",
+                code,
+                ae.message,
                 focused,
-                extra_hint
+                extra_hint,
+                delivery_note
             );
         }
-        if let Some(suggestion) = err.suggestion() {
-            anyhow::anyhow!("[{}] {} (Hint: {})", err.code(), err, suggestion)
+        if let Some(suggestion) = ae.suggestion.as_deref() {
+            anyhow::anyhow!("[{}] {} (Hint: {}){}", code, ae.message, suggestion, delivery_note)
         } else {
-            anyhow::anyhow!("[{}] {}", err.code(), err)
+            anyhow::anyhow!("[{}] {}{}", code, ae.message, delivery_note)
         }
     };
 
@@ -1279,7 +1592,9 @@ fn exec_single_desktop_step(
             )
             .map_err(map_err)?;
             enrich_row_context(&mut val);
+            determinism::redact_password_values(&mut val);
             annotate_snapshot_density(&mut val);
+            determinism::record_snapshot(&val);
             if let Some(prev) = args.get("previous_frame").and_then(|v| v.as_str()) {
                 if val.get("frame_hash").and_then(|v| v.as_str()) == Some(prev) {
                     return Ok(json!({
@@ -1371,30 +1686,61 @@ fn exec_single_desktop_step(
                     }
                 }
             }
+            determinism::redact_password_values(&mut res);
+            determinism::record_snapshot(&res);
             Ok(res)
         }
         "desktop_click" => {
             let ref_id = args["ref_id"].as_str().context("missing 'ref_id'")?.to_string();
+            let kind = args.get("kind").and_then(|v| v.as_str()).unwrap_or("click");
             let pre_start = std::time::Instant::now();
             let pre_snap = capture_window_snapshot(adapter_ref, ctx, app, window_id, false);
             let pre_snap_ms = pre_start.elapsed().as_millis() as u64;
             let pre_hash = pre_snap
                 .as_ref()
                 .and_then(|s| s.get("frame_hash").and_then(|v| v.as_str()).map(String::from));
-            if let Some(ref snap) = pre_snap {
-                let target_ctx = guard::find_node_context_by_ref(snap, &ref_id);
-                guard::check_or_err(snap, args, &target_ctx, None)?;
-            }
-
-            let mut val = click::execute(
-                RefArgs {
-                    ref_id,
-                    timeout_ms: args.get("timeout_ms").and_then(|v| v.as_u64()),
-                },
+            let is_non_destructive = matches!(kind, "hover" | "focus");
+            preflight_ref_action(
+                &ref_id,
+                args,
+                pre_snap.as_ref(),
                 adapter_ref,
                 ctx,
-            )
+                !is_non_destructive,
+            )?;
+
+            let timeout_ms = args.get("timeout_ms").and_then(|v| v.as_u64());
+            let mut val = match kind {
+                "click" => click::execute(RefArgs { ref_id: ref_id.clone(), timeout_ms }, adapter_ref, ctx),
+                "double_click" => double_click::execute(RefArgs { ref_id: ref_id.clone(), timeout_ms }, adapter_ref, ctx),
+                "right_click" => right_click::execute(RefArgs { ref_id: ref_id.clone(), timeout_ms }, adapter_ref, ctx),
+                "triple_click" => triple_click::execute(RefArgs { ref_id: ref_id.clone(), timeout_ms }, adapter_ref, ctx),
+                "focus" => focus::execute(RefArgs { ref_id: ref_id.clone(), timeout_ms }, adapter_ref, ctx),
+                "hover" => {
+                    let hover_headed = args.get("headed").and_then(|v| v.as_bool()).unwrap_or(true);
+                    let hover_ctx = agent_desktop_core::context::CommandContext::default().with_headed(hover_headed);
+                    hover::execute(
+                        HoverArgs {
+                            ref_id: Some(ref_id.clone()),
+                            xy: None,
+                            duration_ms: None,
+                            timeout_ms,
+                        },
+                        adapter_ref,
+                        &hover_ctx,
+                    )
+                }
+                other => bail!("Unsupported desktop_click kind '{}' (expected click|double_click|right_click|triple_click|hover|focus)", other),
+            }
             .map_err(map_err)?;
+
+            if !val.is_object() {
+                val = json!({ "action_result": val });
+            }
+            determinism::annotate_delivery_stop_loss(&mut val, Some(&ref_id));
+            if let Some(obj) = val.as_object_mut() {
+                obj.insert("kind".into(), json!(kind));
+            }
 
             let (effect, settle_elapsed_ms, settled_snap) = settle_click_effect(
                 pre_hash.as_deref(),
@@ -1405,12 +1751,14 @@ fn exec_single_desktop_step(
                 app,
                 window_id,
             );
-            if !val.is_object() {
-                val = json!({ "action_result": val });
-            }
             if let Some(obj) = val.as_object_mut() {
                 obj.insert("effect".into(), json!(effect));
                 obj.insert("settle_elapsed_ms".into(), json!(settle_elapsed_ms));
+                if let Some(ref s) = settled_snap {
+                    if let Some(fh) = s.get("frame_hash").and_then(|v| v.as_str()) {
+                        obj.insert("post_frame_hash".into(), json!(fh));
+                    }
+                }
             }
             let want_snap = args.get("return_snapshot").and_then(|v| v.as_bool()).unwrap_or(false);
             let want_shot = args.get("return_screenshot").and_then(|v| v.as_bool()).unwrap_or(false);
@@ -1423,10 +1771,16 @@ fn exec_single_desktop_step(
             Ok(attach_post_action_observation(val, args, adapter_ref, ctx, 350))
         }
         "desktop_type" => {
-            let val = type_text::execute(
+            let ref_id = args["ref_id"].as_str().context("missing 'ref_id'")?.to_string();
+            let text = args["text"].as_str().context("missing 'text'")?.to_string();
+            let pre_snap = capture_window_snapshot(adapter_ref, ctx, app, window_id, false);
+            let cached_fp = preflight_ref_action(&ref_id, args, pre_snap.as_ref(), adapter_ref, ctx, true)?;
+            let is_pw = is_ref_password_field(adapter_ref, ctx, &ref_id, cached_fp.as_ref());
+
+            let mut val = type_text::execute(
                 TypeArgs {
-                    ref_id: args["ref_id"].as_str().context("missing 'ref_id'")?.to_string(),
-                    text: args["text"].as_str().context("missing 'text'")?.to_string(),
+                    ref_id: ref_id.clone(),
+                    text: text.clone(),
                     timeout_ms: args.get("timeout_ms").and_then(|v| v.as_u64()),
                     interval_ms: None,
                 },
@@ -1434,6 +1788,15 @@ fn exec_single_desktop_step(
                 ctx,
             )
             .map_err(map_err)?;
+            if !val.is_object() {
+                val = json!({ "action_result": val });
+            }
+            determinism::annotate_delivery_stop_loss(&mut val, Some(&ref_id));
+            let verify = args.get("verify_readback").and_then(|v| v.as_bool()).unwrap_or(true);
+            if verify {
+                let rb = verify_write_readback(adapter_ref, ctx, &ref_id, &text, false, is_pw);
+                val["readback"] = rb;
+            }
             Ok(attach_post_action_observation(val, args, adapter_ref, ctx, 350))
         }
         "desktop_press" => {
@@ -1494,7 +1857,7 @@ fn exec_single_desktop_step(
             focus_if_requested(adapter_ref, app, window_id, vis_headed);
             let (bounds, win) = resolve_target_rect(adapter_ref, app, window_id, screen)?;
             let (abs_x, abs_y) = map_normalized_point(bounds.x, bounds.y, bounds.width, bounds.height, nx, ny);
-            let vis_ctx = agent_desktop_core::context::CommandContext::default().with_headed(true);
+            let vis_ctx = agent_desktop_core::context::CommandContext::default().with_headed(vis_headed);
             let pre_start = std::time::Instant::now();
             let pre_snap = capture_window_snapshot(adapter_ref, &vis_ctx, app, window_id, true);
             let pre_snap_ms = pre_start.elapsed().as_millis() as u64;
@@ -1506,14 +1869,25 @@ fn exec_single_desktop_step(
                 guard::check_or_err(snap, args, &target_ctx, None)?;
             }
 
+            let (dispatch_x, dispatch_y, target_wid, click_mode) = if !vis_headed {
+                let Some(ref w) = win else {
+                    bail!("Background desktop_click_at (headed=false) requires a target window (pass 'window_id' or 'app', or set headed=true for display click)");
+                };
+                // agent-desktop mouse_click_for_window expects window-relative coordinates
+                let (rel_x, rel_y) = map_normalized_point(0.0, 0.0, bounds.width, bounds.height, nx, ny);
+                (rel_x, rel_y, Some(w.id.clone()), "background_window")
+            } else {
+                (abs_x, abs_y, None, "headed_screen")
+            };
+
             let mut val = mouse_click::execute(
                 MouseClickArgs {
-                    x: abs_x,
-                    y: abs_y,
+                    x: dispatch_x,
+                    y: dispatch_y,
                     button: parse_mouse_button(args.get("button").and_then(|v| v.as_str())),
                     count: args.get("count").and_then(|v| v.as_u64()).unwrap_or(1).clamp(1, 3) as u32,
                     modifiers: parse_modifiers(args.get("modifiers")),
-                    window_id: None,
+                    window_id: target_wid,
                 },
                 adapter_ref,
                 &vis_ctx,
@@ -1531,11 +1905,18 @@ fn exec_single_desktop_step(
             if !val.is_object() {
                 val = json!({ "action_result": val });
             }
+            determinism::annotate_delivery_stop_loss(&mut val, None);
             if let Some(obj) = val.as_object_mut() {
                 obj.insert("normalized_x".into(), json!(nx));
                 obj.insert("normalized_y".into(), json!(ny));
+                obj.insert("click_mode".into(), json!(click_mode));
                 obj.insert("effect".into(), json!(effect));
                 obj.insert("settle_elapsed_ms".into(), json!(settle_elapsed_ms));
+                if let Some(ref s) = settled_snap {
+                    if let Some(fh) = s.get("frame_hash").and_then(|v| v.as_str()) {
+                        obj.insert("post_frame_hash".into(), json!(fh));
+                    }
+                }
                 if let Some(w) = win {
                     obj.insert("target_window_id".into(), json!(w.id));
                 }
@@ -1646,6 +2027,8 @@ fn exec_single_desktop_step(
             // 1. Focus target window / click target field if specified
             focus_if_requested(adapter_ref, app, window_id, true);
             if let Some(ref_id) = args.get("ref_id").and_then(|v| v.as_str()) {
+                let pre_snap = capture_window_snapshot(adapter_ref, &vis_ctx, app, window_id, false);
+                preflight_ref_action(ref_id, args, pre_snap.as_ref(), adapter_ref, &vis_ctx, true)?;
                 click::execute(
                     RefArgs {
                         ref_id: ref_id.to_string(),
@@ -1891,8 +2274,13 @@ fn exec_single_desktop_step(
                             bail!("step[{}] 'click_text' requires 'text' or 'near_text'", idx);
                         }
                     }
-                    "click" => {
-                        step.get("ref_id").and_then(|v| v.as_str()).with_context(|| format!("step[{}] 'click' requires 'ref_id'", idx))?;
+                    "click" | "double_click" | "right_click" | "triple_click" | "hover" | "focus"
+                    | "clear" | "check" | "uncheck" | "toggle" | "expand" | "collapse" | "scroll_to" => {
+                        step.get("ref_id").and_then(|v| v.as_str()).with_context(|| format!("step[{}] '{}' requires 'ref_id'", idx, action))?;
+                    }
+                    "set_value" | "select" => {
+                        step.get("ref_id").and_then(|v| v.as_str()).with_context(|| format!("step[{}] '{}' requires 'ref_id'", idx, action))?;
+                        step.get("value").or_else(|| step.get("text")).and_then(|v| v.as_str()).with_context(|| format!("step[{}] '{}' requires 'value' (or 'text')", idx, action))?;
                     }
                     "click_at" | "scroll_at" => {
                         step.get("x").and_then(|v| v.as_f64()).with_context(|| format!("step[{}] '{}' requires numeric 'x'", idx, action))?;
@@ -1943,6 +2331,11 @@ fn exec_single_desktop_step(
                 .map(String::from);
             let batch_settle_ms = args.get("settle_ms").cloned();
             let batch_skip_settle = args.get("skip_settle").cloned();
+            let disable_loop_guard = args
+                .get("disable_loop_guard")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let mut loop_guard = determinism::BatchLoopGuard::default();
 
             let mut step_results = Vec::with_capacity(steps.len());
             for (idx, step) in steps.iter().enumerate() {
@@ -2018,6 +2411,11 @@ fn exec_single_desktop_step(
                                 return Err(e);
                             }
                         };
+                        if !disable_loop_guard {
+                            let eff = res.get("effect").and_then(|v| v.as_str());
+                            let pfh = res.get("post_frame_hash").and_then(|v| v.as_str());
+                            loop_guard.record_step(idx, "click_text", eff, pfh)?;
+                        }
                         step_results.push(json!({ "index": idx, "action": "click_text", "text": q, "ref_id": ref_id, "status": "ok", "result": res }));
                     } else if optional {
                         step_results.push(json!({ "index": idx, "action": "click_text", "text": q, "status": "skipped", "matched": false }));
@@ -2098,6 +2496,24 @@ fn exec_single_desktop_step(
                 let sub_tool = match action {
                     "open_app" | "focus_window" => "desktop_focus_window",
                     "click" => "desktop_click",
+                    "double_click" | "right_click" | "triple_click" | "hover" | "focus" => {
+                        if let Some(obj) = step_args.as_object_mut() {
+                            obj.insert("kind".into(), json!(action));
+                        }
+                        "desktop_click"
+                    }
+                    "set_value" | "clear" | "select" | "check" | "uncheck" | "toggle"
+                    | "expand" | "collapse" | "scroll_to" => {
+                        if let Some(obj) = step_args.as_object_mut() {
+                            obj.insert("action".into(), json!(action));
+                            if !obj.contains_key("value") {
+                                if let Some(t) = obj.get("text").cloned() {
+                                    obj.insert("value".into(), t);
+                                }
+                            }
+                        }
+                        "desktop_control"
+                    }
                     "click_at" => "desktop_click_at",
                     "type" => "desktop_type",
                     "input_paste" => "desktop_input_paste",
@@ -2110,12 +2526,19 @@ fn exec_single_desktop_step(
                     .with_headed(step_args.get("headed").and_then(|v| v.as_bool()).unwrap_or(headed));
 
                 match exec_single_desktop_step(sub_tool, &step_args, adapter_ref, &step_ctx) {
-                    Ok(res) => step_results.push(json!({
-                        "index": idx,
-                        "action": action,
-                        "status": "ok",
-                        "result": res
-                    })),
+                    Ok(res) => {
+                        if !disable_loop_guard {
+                            let eff = res.get("effect").and_then(|v| v.as_str());
+                            let pfh = res.get("post_frame_hash").and_then(|v| v.as_str());
+                            loop_guard.record_step(idx, action, eff, pfh)?;
+                        }
+                        step_results.push(json!({
+                            "index": idx,
+                            "action": action,
+                            "status": "ok",
+                            "result": res
+                        }));
+                    }
                     Err(e) => {
                         let msg = e.to_string();
                         if let Some(pos) = msg.find(guard::ERROR_PREFIX_BLOCKED) {
@@ -2183,6 +2606,288 @@ fn exec_single_desktop_step(
             adapter_ref,
         )
         .map_err(map_err),
+        "desktop_control" => {
+            let action = args
+                .get("action")
+                .and_then(|v| v.as_str())
+                .context("missing 'action'")?;
+            let ref_id = args
+                .get("ref_id")
+                .and_then(|v| v.as_str())
+                .context("missing 'ref_id'")?
+                .to_string();
+            let timeout_ms = args.get("timeout_ms").and_then(|v| v.as_u64());
+
+            if action == "get" {
+                determinism::ensure_ref_not_invalidated(&ref_id)?;
+                let prop_str = args
+                    .get("property")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("text");
+                let property = match prop_str {
+                    "text" => GetProperty::Text,
+                    "value" => GetProperty::Value,
+                    "title" => GetProperty::Title,
+                    "bounds" => GetProperty::Bounds,
+                    "role" => GetProperty::Role,
+                    "states" => GetProperty::States,
+                    other => bail!("Unsupported desktop_control get property '{}' (expected text|value|title|bounds|role|states)", other),
+                };
+                let cached = determinism::lookup_fingerprint(&ref_id);
+                let is_pw = matches!(property, GetProperty::Text | GetProperty::Value)
+                    && is_ref_password_field(adapter_ref, ctx, &ref_id, cached.as_ref());
+                let mut val = get::execute(
+                    GetArgs {
+                        ref_id: ref_id.clone(),
+                        property,
+                        timeout_ms,
+                    },
+                    adapter_ref,
+                    ctx,
+                )
+                .map_err(map_err)?;
+                determinism::redact_get_response_if_password(&mut val, is_pw);
+                return Ok(val);
+            }
+
+            let pre_snap = capture_window_snapshot(adapter_ref, ctx, app, window_id, false);
+            let cached_fp = preflight_ref_action(
+                &ref_id,
+                args,
+                pre_snap.as_ref(),
+                adapter_ref,
+                ctx,
+                action != "scroll_to",
+            )?;
+
+            let mut set_val_expected: Option<String> = None;
+            let mut val = match action {
+                "set_value" => {
+                    let value = args
+                        .get("value")
+                        .and_then(|v| v.as_str())
+                        .context("desktop_control action='set_value' requires 'value'")?
+                        .to_string();
+                    set_val_expected = Some(value.clone());
+                    set_value::execute(
+                        SetValueArgs {
+                            ref_id: ref_id.clone(),
+                            value,
+                            timeout_ms,
+                        },
+                        adapter_ref,
+                        ctx,
+                    )
+                }
+                "clear" => clear::execute(RefArgs { ref_id: ref_id.clone(), timeout_ms }, adapter_ref, ctx),
+                "select" => {
+                    let value = args
+                        .get("value")
+                        .and_then(|v| v.as_str())
+                        .context("desktop_control action='select' requires 'value'")?
+                        .to_string();
+                    select::execute(
+                        SelectArgs {
+                            ref_id: ref_id.clone(),
+                            value,
+                            timeout_ms,
+                        },
+                        adapter_ref,
+                        ctx,
+                    )
+                }
+                "check" => check::execute(RefArgs { ref_id: ref_id.clone(), timeout_ms }, adapter_ref, ctx),
+                "uncheck" => uncheck::execute(RefArgs { ref_id: ref_id.clone(), timeout_ms }, adapter_ref, ctx),
+                "toggle" => toggle::execute(RefArgs { ref_id: ref_id.clone(), timeout_ms }, adapter_ref, ctx),
+                "expand" => expand::execute(RefArgs { ref_id: ref_id.clone(), timeout_ms }, adapter_ref, ctx),
+                "collapse" => collapse::execute(RefArgs { ref_id: ref_id.clone(), timeout_ms }, adapter_ref, ctx),
+                "scroll_to" => scroll_to::execute(RefArgs { ref_id: ref_id.clone(), timeout_ms }, adapter_ref, ctx),
+                other => bail!("Unsupported desktop_control action '{}'", other),
+            }
+            .map_err(map_err)?;
+
+            if !val.is_object() {
+                val = json!({ "action_result": val });
+            }
+            determinism::annotate_delivery_stop_loss(&mut val, Some(&ref_id));
+            if let Some(obj) = val.as_object_mut() {
+                obj.insert("control_action".into(), json!(action));
+            }
+            if let Some(expected) = set_val_expected {
+                let verify = args.get("verify_readback").and_then(|v| v.as_bool()).unwrap_or(true);
+                if verify {
+                    let is_pw = is_ref_password_field(adapter_ref, ctx, &ref_id, cached_fp.as_ref());
+                    val["readback"] = verify_write_readback(adapter_ref, ctx, &ref_id, &expected, true, is_pw);
+                }
+            }
+            Ok(attach_post_action_observation(val, args, adapter_ref, ctx, 350))
+        }
+        "desktop_window" => {
+            let action = args
+                .get("action")
+                .and_then(|v| v.as_str())
+                .context("missing 'action'")?;
+            let policy = if headed {
+                InteractionPolicy::headed()
+            } else {
+                InteractionPolicy::headless()
+            };
+            let mut val = match action {
+                "list_displays" => {
+                    return list_displays::execute(adapter_ref).map_err(map_err);
+                }
+                "list_surfaces" => {
+                    return list_surfaces::execute(
+                        ListSurfacesArgs {
+                            app: app.map(String::from),
+                            window_id: window_id.map(String::from),
+                        },
+                        adapter_ref,
+                    )
+                    .map_err(map_err);
+                }
+                "minimize" => minimize::execute(
+                    AppArgs {
+                        app: app.map(String::from),
+                        window_id: window_id.map(String::from),
+                    },
+                    adapter_ref,
+                    policy,
+                ),
+                "maximize" => maximize::execute(
+                    AppArgs {
+                        app: app.map(String::from),
+                        window_id: window_id.map(String::from),
+                    },
+                    adapter_ref,
+                    policy,
+                ),
+                "restore" => restore::execute(
+                    AppArgs {
+                        app: app.map(String::from),
+                        window_id: window_id.map(String::from),
+                    },
+                    adapter_ref,
+                    policy,
+                ),
+                "move" => {
+                    let x = args.get("x").and_then(|v| v.as_f64()).context("desktop_window action='move' requires numeric 'x'")?;
+                    let y = args.get("y").and_then(|v| v.as_f64()).context("desktop_window action='move' requires numeric 'y'")?;
+                    move_window::execute(
+                        MoveWindowArgs {
+                            app: app.map(String::from),
+                            window_id: window_id.map(String::from),
+                            x,
+                            y,
+                        },
+                        adapter_ref,
+                        policy,
+                    )
+                }
+                "resize" => {
+                    let width = args.get("width").and_then(|v| v.as_f64()).context("desktop_window action='resize' requires numeric 'width'")?;
+                    let height = args.get("height").and_then(|v| v.as_f64()).context("desktop_window action='resize' requires numeric 'height'")?;
+                    resize_window::execute(
+                        ResizeWindowArgs {
+                            app: app.map(String::from),
+                            window_id: window_id.map(String::from),
+                            width,
+                            height,
+                        },
+                        adapter_ref,
+                        policy,
+                    )
+                }
+                other => bail!("Unsupported desktop_window action '{}'", other),
+            }
+            .map_err(map_err)?;
+
+            if !val.is_object() {
+                val = json!({ "action_result": val });
+            }
+            determinism::annotate_delivery_stop_loss(&mut val, None);
+            if let Some(obj) = val.as_object_mut() {
+                obj.insert("window_action".into(), json!(action));
+            }
+            Ok(attach_post_action_observation(val, args, adapter_ref, ctx, 300))
+        }
+        "desktop_notifications" => {
+            let action = args
+                .get("action")
+                .and_then(|v| v.as_str())
+                .context("missing 'action'")?;
+            let notif_headed = args
+                .get("headed")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(action != "list");
+            let notif_ctx = agent_desktop_core::context::CommandContext::default().with_headed(notif_headed);
+            let mut val = match action {
+                "list" => list_notifications::execute(
+                    ListNotificationsArgs {
+                        app: app.map(String::from),
+                        text: args.get("text").and_then(|v| v.as_str()).map(String::from),
+                        limit: args.get("limit").and_then(|v| v.as_u64()).map(|n| n as usize),
+                    },
+                    adapter_ref,
+                    &notif_ctx,
+                ),
+                "action" => {
+                    let index = args
+                        .get("index")
+                        .and_then(|v| v.as_u64())
+                        .context("desktop_notifications action='action' requires 'index'")?
+                        as usize;
+                    let action_name = args
+                        .get("action_name")
+                        .or_else(|| args.get("notification_action"))
+                        .and_then(|v| v.as_str())
+                        .context("desktop_notifications action='action' requires 'action_name'")?
+                        .to_string();
+                    notification_action::execute(
+                        NotificationActionArgs {
+                            index,
+                            action: action_name,
+                            expected_app: args.get("expected_app").and_then(|v| v.as_str()).map(String::from),
+                            expected_title: args.get("expected_title").and_then(|v| v.as_str()).map(String::from),
+                        },
+                        adapter_ref,
+                        &notif_ctx,
+                    )
+                }
+                "dismiss" => {
+                    let index = args
+                        .get("index")
+                        .and_then(|v| v.as_u64())
+                        .context("desktop_notifications action='dismiss' requires 'index'")?
+                        as usize;
+                    dismiss_notification::execute(
+                        DismissNotificationArgs {
+                            index,
+                            app: app.map(String::from),
+                            expected_app: args.get("expected_app").and_then(|v| v.as_str()).map(String::from),
+                            expected_title: args.get("expected_title").and_then(|v| v.as_str()).map(String::from),
+                        },
+                        adapter_ref,
+                        &notif_ctx,
+                    )
+                }
+                "dismiss_all" => dismiss_all_notifications::execute(
+                    DismissAllNotificationsArgs {
+                        app: app.map(String::from),
+                    },
+                    adapter_ref,
+                    &notif_ctx,
+                ),
+                other => bail!("Unsupported desktop_notifications action '{}'", other),
+            }
+            .map_err(map_err)?;
+
+            if !val.is_object() {
+                val = json!({ "action_result": val });
+            }
+            determinism::annotate_delivery_stop_loss(&mut val, None);
+            Ok(val)
+        }
         other => bail!("Unknown desktop tool: {}", other),
     }
 }
@@ -2268,9 +2973,9 @@ mod tests {
     }
 
     #[test]
-    fn desktop_schemas_expose_all_16_tools() {
+    fn desktop_schemas_expose_all_19_tools() {
         let schemas = desktop_tool_schemas();
-        assert_eq!(schemas.len(), 16);
+        assert_eq!(schemas.len(), 19);
         for name in [
             "desktop_snapshot",
             "desktop_find",
@@ -2288,6 +2993,9 @@ mod tests {
             "desktop_list_apps",
             "desktop_focus_window",
             "desktop_close_app",
+            "desktop_control",
+            "desktop_window",
+            "desktop_notifications",
         ] {
             assert!(is_desktop_tool(name), "missing tool {}", name);
         }

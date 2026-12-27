@@ -96,7 +96,7 @@ fn first_keyword<'a>(haystack_lower: &str, keywords: &'a [&'a str]) -> Option<&'
         .find(|&kw| haystack_lower.contains(kw))
 }
 
-fn node_is_password(obj: &serde_json::Map<String, Value>) -> bool {
+pub fn node_is_password(obj: &serde_json::Map<String, Value>) -> bool {
     if obj
         .get("is_password")
         .and_then(|v| v.as_bool())
@@ -105,11 +105,56 @@ fn node_is_password(obj: &serde_json::Map<String, Value>) -> bool {
         return true;
     }
     if let Some(role) = obj.get("role").and_then(|v| v.as_str()) {
-        if role.to_ascii_lowercase().contains("password") {
+        let rl = role.to_ascii_lowercase();
+        if rl.contains("password") || rl.contains("securetext") || rl.contains("secure_text") {
+            return true;
+        }
+    }
+    if let Some(states) = obj.get("states").and_then(|v| v.as_array()) {
+        if states
+            .iter()
+            .filter_map(|v| v.as_str())
+            .any(|s| {
+                let sl = s.to_ascii_lowercase();
+                sl == "protected" || sl == "password" || sl == "secure"
+            })
+        {
             return true;
         }
     }
     false
+}
+
+pub fn node_is_disabled(obj: &serde_json::Map<String, Value>) -> bool {
+    if obj.get("enabled").and_then(|v| v.as_bool()) == Some(false) {
+        return true;
+    }
+    if obj.get("disabled").and_then(|v| v.as_bool()) == Some(true) {
+        return true;
+    }
+    if let Some(states) = obj.get("states").and_then(|v| v.as_array()) {
+        if states.iter().filter_map(|v| v.as_str()).any(|s| {
+            let sl = s.to_ascii_lowercase();
+            sl == "disabled" || sl == "unavailable"
+        }) {
+            return true;
+        }
+    }
+    false
+}
+
+pub fn role_is_menuitem(role: &str) -> bool {
+    let r = role.to_ascii_lowercase();
+    matches!(
+        r.as_str(),
+        "menuitem"
+            | "menu_item"
+            | "menuitemcheckbox"
+            | "menu_item_checkbox"
+            | "menuitemradio"
+            | "menu_item_radio"
+            | "axmenuitem"
+    )
 }
 
 fn node_is_focused(obj: &serde_json::Map<String, Value>) -> bool {
@@ -483,5 +528,20 @@ mod tests {
         let msg = err.to_string();
         assert!(msg.starts_with(ERROR_PREFIX_BLOCKED));
         assert!(msg.contains("\"failed_step_index\":2"));
+    }
+
+    #[test]
+    fn detects_secure_text_and_disabled_and_menuitem_exemption() {
+        let secure = json!({ "role": "AXSecureTextField", "name": "Pass" });
+        assert!(node_is_password(secure.as_object().unwrap()));
+        let prot = json!({ "role": "TextField", "states": ["focused", "protected"] });
+        assert!(node_is_password(prot.as_object().unwrap()));
+        let dis = json!({ "role": "Button", "states": ["disabled"] });
+        assert!(node_is_disabled(dis.as_object().unwrap()));
+        let enabled_false = json!({ "role": "Button", "enabled": false });
+        assert!(node_is_disabled(enabled_false.as_object().unwrap()));
+        assert!(role_is_menuitem("MenuItem"));
+        assert!(role_is_menuitem("menu_item"));
+        assert!(!role_is_menuitem("Button"));
     }
 }

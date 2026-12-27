@@ -153,20 +153,32 @@ impl DesktopActingLocks {
     }
 }
 
-fn is_mutating_desktop_tool(tool: &str) -> bool {
-    matches!(
-        tool,
+fn is_mutating_desktop_tool(tool: &str, args: &Value) -> bool {
+    match tool {
         "desktop_click"
-            | "desktop_type"
-            | "desktop_press"
-            | "desktop_click_at"
-            | "desktop_scroll_at"
-            | "desktop_drag"
-            | "desktop_input_paste"
-            | "desktop_batch"
-            | "desktop_focus_window"
-            | "desktop_close_app"
-    )
+        | "desktop_type"
+        | "desktop_press"
+        | "desktop_click_at"
+        | "desktop_scroll_at"
+        | "desktop_drag"
+        | "desktop_input_paste"
+        | "desktop_batch"
+        | "desktop_focus_window"
+        | "desktop_close_app" => true,
+        "desktop_control" => !matches!(
+            args.get("action").and_then(|v| v.as_str()).unwrap_or(""),
+            "get"
+        ),
+        "desktop_window" => !matches!(
+            args.get("action").and_then(|v| v.as_str()).unwrap_or(""),
+            "list_displays" | "list_surfaces"
+        ),
+        "desktop_notifications" => !matches!(
+            args.get("action").and_then(|v| v.as_str()).unwrap_or("list"),
+            "list"
+        ),
+        _ => false,
+    }
 }
 
 #[derive(Clone)]
@@ -859,7 +871,7 @@ async fn dispatch_tool(
         );
     }
 
-    let _desktop_acting_guard = if is_mutating_desktop_tool(tool_name) {
+    let _desktop_acting_guard = if is_mutating_desktop_tool(tool_name, &args) {
         match state.desktop_locks.try_acquire(target_node) {
             Some(guard) => Some(guard),
             None => {
@@ -1150,6 +1162,8 @@ async fn dispatch_tool(
                     | "desktop_drag"
                     | "desktop_input_paste"
                     | "desktop_batch"
+                    | "desktop_control"
+                    | "desktop_window"
             ) {
                 let max_edge = args
                     .get("max_edge")

@@ -269,7 +269,7 @@ PraxLink ships with **41 native tools** across 5 domains. Risk levels: **L0** (r
 </details>
 
 <details open>
-<summary><strong>2. Hybrid Desktop & Android GUI Automation — A11y + Visual (16 tools)</strong></summary>
+<summary><strong>2. Hybrid Desktop & Android GUI Automation — A11y + Visual (19 tools)</strong></summary>
 
 | Tool | Risk | Description |
 | :--- | :---: | :--- |
@@ -279,15 +279,18 @@ PraxLink ships with **41 native tools** across 5 domains. Risk levels: **L0** (r
 | `desktop_find` | L0 | Targeted element search by text, name, role, value, description, `native_id`, or `near_text` row anchor with context |
 | `desktop_screenshot` | L0 | Capture window/display JPEG with 0–1000 metadata, `grid` overlay, `crop` zoom, `include_base64`, and change-gated `frame_seq`/`diff_score` |
 | `desktop_focus_window` | L1 | Bring a desktop window or Android app/display to the foreground |
-| `desktop_click` | L1 | Click an `@snapshot:eN` ref; supports `headed`, `return_snapshot`, `return_screenshot`, and Android `settle_ms` / `skip_settle` |
-| `desktop_type` | L1 | Type text into an `@snapshot:eN` element with optional 1-turn post-action observation |
+| `desktop_click` | L1 | Click (`click`/`double_click`/`right_click`/`triple_click`/`hover`/`focus` via `kind`) an `@snapshot:eN` ref with preflight disabled-state & guard checks, `return_snapshot`/`return_screenshot`, and `settle_ms` |
+| `desktop_type` | L1 | Type text into an `@snapshot:eN` element with 600ms live readback verification (`verify_readback`, skipped on password fields) and optional 1-turn observation |
 | `desktop_press` | L1 | Send keyboard shortcuts (`Enter`, `Ctrl+S`, `Cmd+C`) or Android system keys (`Back`, `Home`, `Recents`) |
-| `desktop_click_at` | L1 | Visual fallback click at 0–1000 normalized coordinates with `settle_ms` / `grid` / `crop` options |
+| `desktop_click_at` | L1 | Visual fallback click at 0–1000 normalized coordinates (`headed=true` screen-absolute or `headed=false` background window-relative) with `settle_ms` / `grid` / `crop` |
 | `desktop_scroll_at` | L1 | Scroll at 0–1000 normalized coordinates inside a window or display |
 | `desktop_drag` | L1 | Drag/swipe between `@snapshot:eN` refs or 0–1000 coordinates with custom `duration_ms` |
 | `desktop_input_paste` | L1 | Clipboard-safe text entry (backup → paste → optional submit → restore) for CJK/IME & custom fields |
 | `desktop_wait_for` | L0 | Poll Accessibility tree with backoff until `until_text`, `until_gone`, or `until_frame_changed` |
-| `desktop_batch` | L1 | Execute up to 12 deterministic steps (`open_app`, `focus_window`, `click`, `click_text`, `click_at`, `drag`, `swipe`, `type`, `input_paste`, `press`, `scroll_at`, `wait`, `expect_text`, `expect_gone`) in one turn; supports `dry_run` |
+| `desktop_batch` | L1 | Execute up to 12 deterministic steps (`open_app`, `focus_window`, `click`/`double_click`/`right_click`/`triple_click`/`hover`/`focus`, `click_text`, `click_at`, `drag`, `swipe`, `type`, `set_value`/`clear`/`select`/`check`/`uncheck`/`toggle`/`expand`/`collapse`/`scroll_to`, `input_paste`, `press`, `scroll_at`, `wait`, `expect_text`, `expect_gone`) with stall/loop protection and `dry_run` |
+| `desktop_control` | L0/L1 | Read (`get`: text/value/title/bounds/role/states — L0, auto-redacts password values) or mutate (`set_value` w/ readback, `clear`, `select`, `check`, `uncheck`, `toggle`, `expand`, `collapse`, `scroll_to` — L1) a control by `@snapshot:eN` ref |
+| `desktop_window` | L0/L1 | Inspect displays/surfaces (`list_displays`/`list_surfaces` — L0) or manage windows (`minimize`/`maximize`/`restore`/`move`/`resize` — L1) |
+| `desktop_notifications` | L0/L1 | List OS notifications (`list` — L0) or invoke actions / dismiss (`action`/`dismiss`/`dismiss_all` — L1, with identity guard) |
 | `desktop_close_app` | L2 | Close a running desktop or Android application |
 
 </details>

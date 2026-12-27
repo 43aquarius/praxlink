@@ -293,6 +293,24 @@ impl PolicyEngine {
                     _ => RiskLevel::L1,
                 }
             }
+            "desktop_control" => {
+                match args.get("action").and_then(|v| v.as_str()).unwrap_or("") {
+                    "get" => RiskLevel::L0,
+                    _ => RiskLevel::L1,
+                }
+            }
+            "desktop_window" => {
+                match args.get("action").and_then(|v| v.as_str()).unwrap_or("") {
+                    "list_displays" | "list_surfaces" => RiskLevel::L0,
+                    _ => RiskLevel::L1,
+                }
+            }
+            "desktop_notifications" => {
+                match args.get("action").and_then(|v| v.as_str()).unwrap_or("list") {
+                    "list" => RiskLevel::L0,
+                    _ => RiskLevel::L1,
+                }
+            }
             "fs_write"
             | "fs_patch"
             | "job_kill"
@@ -340,7 +358,9 @@ impl PolicyEngine {
                 "ops_sys_info", "ops_docker_ps", "ops_docker_logs",
                 "pc_screenshot", "pc_window_list", "pc_clipboard (read)",
                 "desktop_snapshot", "desktop_find", "desktop_screenshot", "desktop_wait_for",
-                "desktop_list_windows", "desktop_list_apps"
+                "desktop_list_windows", "desktop_list_apps",
+                "desktop_control (get)", "desktop_window (list_displays/list_surfaces)",
+                "desktop_notifications (list)"
             ],
             "l1_audited": [
                 "fs_write", "fs_patch", "job_kill", "browser_navigate_snapshot",
@@ -348,6 +368,8 @@ impl PolicyEngine {
                 "desktop_click", "desktop_type", "desktop_press", "desktop_focus_window",
                 "desktop_click_at", "desktop_scroll_at", "desktop_drag",
                 "desktop_input_paste", "desktop_batch",
+                "desktop_control (mutate)", "desktop_window (mutate)",
+                "desktop_notifications (action/dismiss)",
                 "shell_exec (safe commands)", "ops_docker_action (start/restart)",
                 "mcp__* (upstream tools)"
             ],
@@ -428,6 +450,13 @@ mod tests {
             RiskLevel::L1
         );
         assert_eq!(engine.evaluate("desktop_batch", &json!({})), RiskLevel::L1);
+        assert_eq!(engine.evaluate("desktop_control", &json!({"action": "get"})), RiskLevel::L0);
+        assert_eq!(engine.evaluate("desktop_control", &json!({"action": "set_value"})), RiskLevel::L1);
+        assert_eq!(engine.evaluate("desktop_window", &json!({"action": "list_displays"})), RiskLevel::L0);
+        assert_eq!(engine.evaluate("desktop_window", &json!({"action": "list_surfaces"})), RiskLevel::L0);
+        assert_eq!(engine.evaluate("desktop_window", &json!({"action": "minimize"})), RiskLevel::L1);
+        assert_eq!(engine.evaluate("desktop_notifications", &json!({"action": "list"})), RiskLevel::L0);
+        assert_eq!(engine.evaluate("desktop_notifications", &json!({"action": "dismiss"})), RiskLevel::L1);
         assert_eq!(
             engine.evaluate("desktop_close_app", &json!({})),
             RiskLevel::L2
