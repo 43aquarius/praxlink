@@ -182,6 +182,16 @@ Configure the MCP Server in your AI client:
 
 ### Option B: Cursor, Claude Desktop & Local MCP Clients
 
+Auto-merge into your client's JSON config safely (with `--dry-run` preview and automatic `.bak` backup):
+
+```bash
+praxlink doctor
+praxlink install-mcp --target cursor --token replace-with-your-secret-token --dry-run
+praxlink install-mcp --target cursor --token replace-with-your-secret-token
+```
+
+Supported `--target` values: `claude-desktop`, `claude-code`, `cursor`, `windsurf`, `vscode`, `cline`, `all` (or `--path <FILE>`).
+
 ```json
 {
   "mcpServers": {
@@ -275,7 +285,7 @@ PraxLink ships with **41 native tools** across 5 domains. Risk levels: **L0** (r
 | :--- | :---: | :--- |
 | `desktop_list_windows` | L0 | List accessible windows (desktop) or displays/windows (Android) |
 | `desktop_list_apps` | L0 | List running desktop applications or installed/active Android apps |
-| `desktop_snapshot` | L0 | Capture Accessibility Tree (`@snapshot:eN`) with `tree_status`, `frame_hash`, and `previous_frame` no-change dedup |
+| `desktop_snapshot` | L0 | Capture Accessibility Tree (`@snapshot:eN`) with `tree_status`, `frame_hash`, `previous_frame` no-change dedup, and `text_limit` / `max_tree_nodes` resource caps |
 | `desktop_find` | L0 | Targeted element search by text, name, role, value, description, `native_id`, or `near_text` row anchor with context |
 | `desktop_screenshot` | L0 | Capture window/display JPEG with 0–1000 metadata, `grid` overlay, `crop` zoom, `include_base64`, and change-gated `frame_seq`/`diff_score` |
 | `desktop_focus_window` | L1 | Bring a desktop window or Android app/display to the foreground |
@@ -287,7 +297,7 @@ PraxLink ships with **41 native tools** across 5 domains. Risk levels: **L0** (r
 | `desktop_drag` | L1 | Drag/swipe between `@snapshot:eN` refs or 0–1000 coordinates with custom `duration_ms` |
 | `desktop_input_paste` | L1 | Clipboard-safe text entry (backup → paste → optional submit → restore) for CJK/IME & custom fields |
 | `desktop_wait_for` | L0 | Poll Accessibility tree with backoff until `until_text`, `until_gone`, or `until_frame_changed` |
-| `desktop_batch` | L1 | Execute up to 12 deterministic steps (`open_app`, `focus_window`, `click`/`double_click`/`right_click`/`triple_click`/`hover`/`focus`, `click_text`, `click_at`, `drag`, `swipe`, `type`, `set_value`/`clear`/`select`/`check`/`uncheck`/`toggle`/`expand`/`collapse`/`scroll_to`, `input_paste`, `press`, `scroll_at`, `wait`, `expect_text`, `expect_gone`) with stall/loop protection and `dry_run` |
+| `desktop_batch` | L1 | Execute up to 12 deterministic steps (`open_app`, `focus_window`, `click`/`double_click`/`right_click`/`triple_click`/`hover`/`focus`, `click_text`, `click_at`, `drag`, `swipe`, `type`, `set_value`/`clear`/`select`/`check`/`uncheck`/`toggle`/`expand`/`collapse`/`scroll_to`, `input_paste`, `press`, `scroll_at`, `wait`, `expect_text`, `expect_gone`, `extract`, `repeat_until`) with `if_text` guards, stall/loop protection, and `dry_run` |
 | `desktop_control` | L0/L1 | Read (`get`: text/value/title/bounds/role/states — L0, auto-redacts password values) or mutate (`set_value` w/ readback, `clear`, `select`, `check`, `uncheck`, `toggle`, `expand`, `collapse`, `scroll_to` — L1) a control by `@snapshot:eN` ref |
 | `desktop_window` | L0/L1 | Inspect displays/surfaces (`list_displays`/`list_surfaces` — L0) or manage windows (`minimize`/`maximize`/`restore`/`move`/`resize` — L1) |
 | `desktop_notifications` | L0/L1 | List OS notifications (`list` — L0) or invoke actions / dismiss (`action`/`dismiss`/`dismiss_all` — L1, with identity guard) |

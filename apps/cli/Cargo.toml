@@ -23,6 +23,7 @@ fd-runner = { path = "../../crates/fd-runner" }
 fd-storage = { path = "../../crates/fd-storage" }
 fd-tools-desktop = { path = "../../crates/fd-tools-desktop" }
 fd-tools-dev = { path = "../../crates/fd-tools-dev" }
+serde_json = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }

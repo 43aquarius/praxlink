@@ -182,6 +182,16 @@ cloudflared tunnel --url http://127.0.0.1:8765
 
 ### 方式 B：Cursor、Claude Desktop 等本地客户端
 
+也可使用内置命令安全诊断环境并自动合并写入 MCP 客户端 JSON 配置（支持 `--dry-run` 预览与 `.bak` 备份）：
+
+```bash
+praxlink doctor
+praxlink install-mcp --target cursor --token replace-with-your-secret-token --dry-run
+praxlink install-mcp --target cursor --token replace-with-your-secret-token
+```
+
+支持的 `--target`：`claude-desktop`、`claude-code`、`cursor`、`windsurf`、`vscode`、`cline`、`all`（或 `--path <FILE>`）。
+
 ```json
 {
   "mcpServers": {
@@ -275,7 +285,7 @@ cloudflared tunnel --url http://127.0.0.1:8765
 | :--- | :---: | :--- |
 | `desktop_list_windows` | L0 | 列出可访问的桌面窗口或 Android 显示器/窗口 |
 | `desktop_list_apps` | L0 | 列出运行中的桌面应用或 Android 应用 |
-| `desktop_snapshot` | L0 | 采集无障碍树（`@snapshot:eN`），含 `tree_status`、`frame_hash` 及 `previous_frame` 无变化去重 |
+| `desktop_snapshot` | L0 | 采集无障碍树（`@snapshot:eN`），含 `tree_status`、`frame_hash`、`previous_frame` 无变化去重与 `text_limit`/`max_tree_nodes` 资源上限 |
 | `desktop_find` | L0 | 按 text/name/role/value/description/`native_id`/`near_text` 定向搜索控件并返回上下文 |
 | `desktop_screenshot` | L0 | 截取窗口/屏幕 JPEG，支持 0–1000 网格叠加（`grid`）、局部放大裁剪（`crop`）、`include_base64` 与变化门控（`frame_seq`/`diff_score`） |
 | `desktop_focus_window` | L1 | 将目标桌面窗口或 Android 应用/屏幕置于前台 |
@@ -287,7 +297,7 @@ cloudflared tunnel --url http://127.0.0.1:8765
 | `desktop_drag` | L1 | 在两个控件引用或 0–1000 坐标之间拖拽/滑动，支持自定义 `duration_ms` |
 | `desktop_input_paste` | L1 | 剪贴板无损中文/IME 输入（备份 → 粘贴 → 可选回车 → 还原） |
 | `desktop_wait_for` | L0 | 指数退避轮询界面树，直到 `until_text` 出现、`until_gone` 消失或 `until_frame_changed` |
-| `desktop_batch` | L1 | 单轮批量执行最多 12 个确定性步骤（涵盖点击变体、`set_value`/`clear`/`select`/`check`/`uncheck`/`toggle`/`expand`/`collapse`/`scroll_to`、输入、断言等），内置防卡死/防兜圈熔断与 `dry_run` |
+| `desktop_batch` | L1 | 单轮批量执行最多 12 个确定性步骤（涵盖点击变体、`set_value`/`clear`/`select`/`check`/`uncheck`/`toggle`/`expand`/`collapse`/`scroll_to`、输入、断言、`extract`、`repeat_until`），支持 `if_text` 条件执行、防卡死/防兜圈熔断与 `dry_run` |
 | `desktop_control` | L0/L1 | 按 `@snapshot:eN` 读取属性（`get` — L0，密码值自动脱敏）或操作控件（`set_value` 含读回校验、`clear`/`select`/`check`/`uncheck`/`toggle`/`expand`/`collapse`/`scroll_to` — L1） |
 | `desktop_window` | L0/L1 | 查看显示器/窗口表面（`list_displays`/`list_surfaces` — L0）或管理窗口（`minimize`/`maximize`/`restore`/`move`/`resize` — L1） |
 | `desktop_notifications` | L0/L1 | 列出系统通知（`list` — L0）或触发动作/关闭通知（`action`/`dismiss`/`dismiss_all` — L1，带身份校验） |

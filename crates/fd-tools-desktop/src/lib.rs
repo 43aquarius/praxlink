@@ -3,8 +3,21 @@
 pub mod determinism;
 pub mod guard;
 
-use anyhow::{bail, Result};
+use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};
+
+pub const MIN_SNAPSHOT_TEXT_LIMIT: usize = 16;
+pub const DEFAULT_SNAPSHOT_TEXT_LIMIT: usize = 256;
+pub const MAX_SNAPSHOT_TEXT_LIMIT: usize = 4000;
+pub const MIN_SNAPSHOT_MAX_TREE_NODES: usize = 10;
+pub const DEFAULT_SNAPSHOT_MAX_TREE_NODES: usize = 400;
+pub const MAX_SNAPSHOT_MAX_TREE_NODES: usize = 2000;
+
+pub const DEFAULT_REPEAT_MAX_ATTEMPTS: usize = 5;
+pub const HARD_MAX_REPEAT_ATTEMPTS: usize = 10;
+pub const DEFAULT_REPEAT_INTERVAL_MS: u64 = 200;
+pub const MAX_REPEAT_INTERVAL_MS: u64 = 5000;
+pub const MAX_REPEAT_SUBSTEPS: usize = 4;
 
 pub const fn is_embedded() -> bool {
     cfg!(feature = "embedded")
@@ -44,6 +57,8 @@ pub fn desktop_tool_schemas() -> Vec<Value> {
                         "compact": { "type": "boolean", "default": true },
                         "skeleton": { "type": "boolean", "default": false },
                         "max_depth": { "type": "integer", "default": 8, "minimum": 1, "maximum": 20 },
+                        "text_limit": { "type": "integer", "default": 256, "minimum": 16, "maximum": 4000, "description": "Max characters kept per node text field (name/text/title/value/description/row_text) to prevent oversized snapshots" },
+                        "max_tree_nodes": { "type": "integer", "default": 400, "minimum": 10, "maximum": 2000, "description": "Max accessibility tree nodes traversed/returned per snapshot" },
                         "root_ref": { "type": "string", "description": "Optional @snapshot:eN ref to drill into" },
                         "previous_frame": { "type": "string", "description": "Optional frame_hash from an earlier desktop_snapshot; if unchanged, returns unchanged=true without repeating the tree" },
                         "screen": { "type": "integer", "minimum": 0, "description": "Optional display index (Android: 1 auto-creates VirtualDisplay)" },
@@ -321,7 +336,7 @@ pub fn desktop_tool_schemas() -> Vec<Value> {
             }),
             json!({
                 "name": "desktop_batch",
-                "description": "Execute a deterministic sequence of up to 12 desktop actions and inline assertions in a single MCP turn (open_app, focus_window, click, double_click, right_click, triple_click, hover, focus, click_text, click_at, drag, swipe, type, set_value, clear, select, check, uncheck, toggle, expand, collapse, scroll_to, input_paste, press, scroll_at, wait, expect_text, expect_gone). Includes automatic stall/loop protection and dry_run=true validation.",
+                "description": "Execute a deterministic sequence of up to 12 desktop actions, conditionals (if_text), bounded loops (repeat_until), extraction (extract), and inline assertions in a single MCP turn (open_app, focus_window, click, double_click, right_click, triple_click, hover, focus, click_text, click_at, drag, swipe, type, set_value, clear, select, check, uncheck, toggle, expand, collapse, scroll_to, input_paste, press, scroll_at, wait, expect_text, expect_gone, extract, repeat_until). Includes automatic stall/loop protection and dry_run=true validation.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -339,9 +354,30 @@ pub fn desktop_tool_schemas() -> Vec<Value> {
                             "items": {
                                 "type": "object",
                                 "properties": {
-                                    "action": { "type": "string", "enum": ["open_app", "focus_window", "click", "double_click", "right_click", "triple_click", "hover", "focus", "click_text", "click_at", "drag", "swipe", "type", "set_value", "clear", "select", "check", "uncheck", "toggle", "expand", "collapse", "scroll_to", "input_paste", "press", "scroll_at", "wait", "expect_text", "expect_gone"] },
+                                    "action": { "type": "string", "enum": ["open_app", "focus_window", "click", "double_click", "right_click", "triple_click", "hover", "focus", "click_text", "click_at", "drag", "swipe", "type", "set_value", "clear", "select", "check", "uncheck", "toggle", "expand", "collapse", "scroll_to", "input_paste", "press", "scroll_at", "wait", "expect_text", "expect_gone", "extract", "repeat_until"] },
                                     "kind": { "type": "string", "enum": ["click", "double_click", "right_click", "triple_click", "hover", "focus"] },
                                     "value": { "type": "string" },
+                                    "name": { "type": "string", "description": "Element name filter (for extract)" },
+                                    "property": { "type": "string", "enum": ["text", "name", "value", "title", "description", "role", "ref_id", "row_text", "native_id", "bounds", "all"], "description": "Property to extract when action='extract' (default: 'text')" },
+                                    "limit": { "type": "integer", "minimum": 1, "maximum": 100, "description": "Max matches to return when action='extract' (default: 20)" },
+                                    "as": { "type": "string", "description": "Optional key name to store extracted values under batch-level 'extracted'" },
+                                    "if_text": { "type": "string", "description": "Execute this step only if the current window tree contains this text (case-insensitive); otherwise skip" },
+                                    "repeat_until": {
+                                        "type": "object",
+                                        "description": "Repeat this step (or inner 'steps' for action='repeat_until') until condition matches or max_attempts is reached",
+                                        "properties": {
+                                            "until_text": { "type": "string" },
+                                            "until_gone": { "type": "string" },
+                                            "until_frame_changed": { "oneOf": [{ "type": "boolean" }, { "type": "string" }] },
+                                            "max_attempts": { "type": "integer", "minimum": 1, "maximum": 10, "default": 5 },
+                                            "interval_ms": { "type": "integer", "minimum": 0, "maximum": 5000, "default": 200 }
+                                        }
+                                    },
+                                    "steps": {
+                                        "type": "array",
+                                        "maxItems": 4,
+                                        "description": "Inner sub-steps to repeat when action='repeat_until' (nested repeat_until is disallowed)"
+                                    },
                                     "verify_readback": { "type": "boolean" },
                                     "app": { "type": "string", "description": "Step-level app name or package (for open_app / focus_window)" },
                                     "target": { "type": "string", "description": "Step-level target app, package, or URI (for open_app / focus_window)" },
@@ -926,6 +962,665 @@ pub fn tree_contains_text(val: &Value, needle: &str) -> bool {
     walk(target, &needle_lower)
 }
 
+/// Parse and clamp optional `text_limit` and `max_tree_nodes` snapshot controls.
+pub fn parse_snapshot_limits(args: &Value) -> (usize, usize) {
+    let text_limit = args
+        .get("text_limit")
+        .and_then(|v| v.as_u64())
+        .map(|n| n as usize)
+        .unwrap_or(DEFAULT_SNAPSHOT_TEXT_LIMIT)
+        .clamp(MIN_SNAPSHOT_TEXT_LIMIT, MAX_SNAPSHOT_TEXT_LIMIT);
+    let max_tree_nodes = args
+        .get("max_tree_nodes")
+        .and_then(|v| v.as_u64())
+        .map(|n| n as usize)
+        .unwrap_or(DEFAULT_SNAPSHOT_MAX_TREE_NODES)
+        .clamp(MIN_SNAPSHOT_MAX_TREE_NODES, MAX_SNAPSHOT_MAX_TREE_NODES);
+    (text_limit, max_tree_nodes)
+}
+
+fn truncate_chars(s: &str, max_chars: usize) -> (String, bool) {
+    if max_chars == 0 {
+        return (String::new(), !s.is_empty());
+    }
+    let count = s.chars().count();
+    if count <= max_chars {
+        return (s.to_string(), false);
+    }
+    let mut out: String = s.chars().take(max_chars.saturating_sub(1)).collect();
+    out.push('…');
+    (out, true)
+}
+
+fn count_json_nodes(v: &Value) -> usize {
+    match v {
+        Value::Object(map) => {
+            1 + map
+                .get("children")
+                .map(count_json_nodes)
+                .unwrap_or(0)
+        }
+        Value::Array(arr) => arr.iter().map(count_json_nodes).sum(),
+        _ => 0,
+    }
+}
+
+/// Apply per-field text length and total tree node caps in-place to protect context and memory.
+pub fn apply_snapshot_limits(val: &mut Value, text_limit: usize, max_tree_nodes: usize) {
+    let eff_text = text_limit.clamp(MIN_SNAPSHOT_TEXT_LIMIT, MAX_SNAPSHOT_TEXT_LIMIT);
+    let eff_nodes = max_tree_nodes.clamp(MIN_SNAPSHOT_MAX_TREE_NODES, MAX_SNAPSHOT_MAX_TREE_NODES);
+
+    struct Limiter {
+        text_limit: usize,
+        max_nodes: usize,
+        kept_nodes: usize,
+        omitted_nodes: usize,
+        text_truncated_fields: usize,
+    }
+
+    impl Limiter {
+        fn walk_node(&mut self, v: &mut Value) -> bool {
+            match v {
+                Value::Object(map) => {
+                    if self.kept_nodes >= self.max_nodes {
+                        self.omitted_nodes += count_json_nodes(&Value::Object(std::mem::take(map)));
+                        return false;
+                    }
+                    self.kept_nodes += 1;
+                    for key in ["name", "text", "title", "value", "description", "row_text"] {
+                        if let Some(Value::String(s)) = map.get_mut(key) {
+                            let (clipped, was_clipped) = truncate_chars(s, self.text_limit);
+                            if was_clipped {
+                                *s = clipped;
+                                self.text_truncated_fields += 1;
+                            }
+                        }
+                    }
+                    if let Some(Value::Array(children)) = map.get_mut("children") {
+                        let mut kept_children = Vec::with_capacity(children.len());
+                        for mut child in std::mem::take(children) {
+                            if self.walk_node(&mut child) {
+                                kept_children.push(child);
+                            }
+                        }
+                        *children = kept_children;
+                    }
+                    true
+                }
+                Value::Array(arr) => {
+                    let mut kept = Vec::with_capacity(arr.len());
+                    for mut item in std::mem::take(arr) {
+                        if self.walk_node(&mut item) {
+                            kept.push(item);
+                        }
+                    }
+                    *arr = kept;
+                    true
+                }
+                Value::String(s) => {
+                    let lines: Vec<&str> = s.lines().collect();
+                    let total_lines = lines.len();
+                    let mut kept_lines = Vec::with_capacity(total_lines.min(self.max_nodes));
+                    for line in lines.iter().take(self.max_nodes) {
+                        let (clipped, was_clipped) = truncate_chars(line, self.text_limit);
+                        if was_clipped {
+                            self.text_truncated_fields += 1;
+                        }
+                        kept_lines.push(clipped);
+                    }
+                    if total_lines > self.max_nodes {
+                        self.omitted_nodes += total_lines - self.max_nodes;
+                    }
+                    self.kept_nodes += kept_lines.len();
+                    *s = kept_lines.join("\n");
+                    true
+                }
+                _ => true,
+            }
+        }
+    }
+
+    let mut limiter = Limiter {
+        text_limit: eff_text,
+        max_nodes: eff_nodes,
+        kept_nodes: 0,
+        omitted_nodes: 0,
+        text_truncated_fields: 0,
+    };
+
+    if let Some(obj) = val.as_object_mut() {
+        if let Some(tree) = obj.get_mut("tree") {
+            let _ = limiter.walk_node(tree);
+        }
+        if let Some(elements) = obj.get_mut("elements") {
+            let _ = limiter.walk_node(elements);
+        }
+        let truncated = limiter.omitted_nodes > 0 || limiter.text_truncated_fields > 0;
+        obj.insert("truncated".into(), json!(truncated));
+        obj.insert(
+            "limits".into(),
+            json!({
+                "text_limit": eff_text,
+                "max_tree_nodes": eff_nodes
+            }),
+        );
+        if truncated {
+            obj.insert("returned_nodes".into(), json!(limiter.kept_nodes));
+            if limiter.omitted_nodes > 0 {
+                obj.insert("omitted_nodes".into(), json!(limiter.omitted_nodes));
+            }
+            if limiter.text_truncated_fields > 0 {
+                obj.insert(
+                    "text_truncated_fields".into(),
+                    json!(limiter.text_truncated_fields),
+                );
+            }
+        }
+    }
+}
+
+fn is_valid_extract_property(prop: &str) -> bool {
+    matches!(
+        prop,
+        "text"
+            | "name"
+            | "value"
+            | "title"
+            | "description"
+            | "role"
+            | "ref_id"
+            | "row_text"
+            | "native_id"
+            | "bounds"
+            | "all"
+    )
+}
+
+fn validate_repeat_until_spec(spec: &Value, idx: usize) -> Result<()> {
+    let obj = spec
+        .as_object()
+        .with_context(|| format!("step[{}] 'repeat_until' must be an object", idx))?;
+    let has_text = obj
+        .get("until_text")
+        .and_then(|v| v.as_str())
+        .map(|s| !s.trim().is_empty())
+        .unwrap_or(false);
+    let has_gone = obj
+        .get("until_gone")
+        .and_then(|v| v.as_str())
+        .map(|s| !s.trim().is_empty())
+        .unwrap_or(false);
+    let has_frame = match obj.get("until_frame_changed") {
+        Some(Value::Bool(b)) => *b,
+        Some(Value::String(s)) => !s.trim().is_empty(),
+        _ => false,
+    };
+    if !has_text && !has_gone && !has_frame {
+        bail!(
+            "step[{}] 'repeat_until' requires at least one of 'until_text', 'until_gone', or 'until_frame_changed'",
+            idx
+        );
+    }
+    if let Some(ma) = obj.get("max_attempts") {
+        let n = ma
+            .as_u64()
+            .with_context(|| format!("step[{}] 'repeat_until.max_attempts' must be a positive integer", idx))?;
+        if n == 0 || n as usize > HARD_MAX_REPEAT_ATTEMPTS {
+            bail!(
+                "step[{}] 'repeat_until.max_attempts' must be between 1 and {} (got {})",
+                idx,
+                HARD_MAX_REPEAT_ATTEMPTS,
+                n
+            );
+        }
+    }
+    if let Some(iv) = obj.get("interval_ms") {
+        let n = iv
+            .as_u64()
+            .with_context(|| format!("step[{}] 'repeat_until.interval_ms' must be a non-negative integer", idx))?;
+        if n > MAX_REPEAT_INTERVAL_MS {
+            bail!(
+                "step[{}] 'repeat_until.interval_ms' must be <= {} (got {})",
+                idx,
+                MAX_REPEAT_INTERVAL_MS,
+                n
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Validate a single `desktop_batch` step (used by both `dry_run` and execution).
+pub fn validate_batch_step(step: &Value, idx: usize, allow_repeat_action: bool) -> Result<Value> {
+    let action = step
+        .get("action")
+        .and_then(|v| v.as_str())
+        .with_context(|| format!("step[{}] missing 'action'", idx))?;
+
+    if let Some(cond) = step.get("if_text") {
+        if !cond.is_null() {
+            let s = cond
+                .as_str()
+                .with_context(|| format!("step[{}] 'if_text' must be a string", idx))?;
+            if s.trim().is_empty() {
+                bail!("step[{}] 'if_text' must not be empty", idx);
+            }
+        }
+    }
+
+    if let Some(alias) = step.get("as") {
+        if !alias.is_null() {
+            let s = alias
+                .as_str()
+                .with_context(|| format!("step[{}] 'as' must be a string", idx))?;
+            if s.trim().is_empty() {
+                bail!("step[{}] 'as' must not be empty", idx);
+            }
+        }
+    }
+
+    let has_repeat_spec = step.get("repeat_until").is_some_and(|v| !v.is_null());
+    if !allow_repeat_action && (action == "repeat_until" || has_repeat_spec) {
+        bail!("step[{}] nested 'repeat_until' is not allowed", idx);
+    }
+    if has_repeat_spec {
+        if let Some(spec) = step.get("repeat_until") {
+            validate_repeat_until_spec(spec, idx)?;
+        }
+    }
+
+    let mut preview = json!({ "index": idx, "action": action, "valid": true });
+    if let Some(cond) = step.get("if_text").and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty()) {
+        preview["if_text"] = json!(cond);
+    }
+    if has_repeat_spec {
+        preview["repeat_until"] = json!(true);
+    }
+    if let Some(alias) = step.get("as").and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty()) {
+        preview["extract_as"] = json!(alias);
+    }
+
+    match action {
+        "open_app" | "focus_window" | "wait" => {}
+        "click_text" => {
+            let has_t = step
+                .get("text")
+                .and_then(|v| v.as_str())
+                .map(|x| !x.trim().is_empty())
+                .unwrap_or(false);
+            let has_n = step
+                .get("near_text")
+                .and_then(|v| v.as_str())
+                .map(|x| !x.trim().is_empty())
+                .unwrap_or(false);
+            if !has_t && !has_n {
+                bail!("step[{}] 'click_text' requires 'text' or 'near_text'", idx);
+            }
+        }
+        "click" | "double_click" | "right_click" | "triple_click" | "hover" | "focus"
+        | "clear" | "check" | "uncheck" | "toggle" | "expand" | "collapse" | "scroll_to" => {
+            step.get("ref_id")
+                .and_then(|v| v.as_str())
+                .with_context(|| format!("step[{}] '{}' requires 'ref_id'", idx, action))?;
+        }
+        "set_value" | "select" => {
+            step.get("ref_id")
+                .and_then(|v| v.as_str())
+                .with_context(|| format!("step[{}] '{}' requires 'ref_id'", idx, action))?;
+            step.get("value")
+                .or_else(|| step.get("text"))
+                .and_then(|v| v.as_str())
+                .with_context(|| {
+                    format!("step[{}] '{}' requires 'value' (or 'text')", idx, action)
+                })?;
+        }
+        "click_at" | "scroll_at" => {
+            step.get("x")
+                .and_then(|v| v.as_f64())
+                .with_context(|| format!("step[{}] '{}' requires numeric 'x'", idx, action))?;
+            step.get("y")
+                .and_then(|v| v.as_f64())
+                .with_context(|| format!("step[{}] '{}' requires numeric 'y'", idx, action))?;
+        }
+        "type" => {
+            step.get("ref_id")
+                .and_then(|v| v.as_str())
+                .with_context(|| format!("step[{}] 'type' requires 'ref_id'", idx))?;
+            step.get("text")
+                .and_then(|v| v.as_str())
+                .with_context(|| format!("step[{}] 'type' requires 'text'", idx))?;
+        }
+        "input_paste" | "expect_text" | "expect_gone" => {
+            step.get("text")
+                .and_then(|v| v.as_str())
+                .with_context(|| format!("step[{}] '{}' requires 'text'", idx, action))?;
+        }
+        "press" => {
+            step.get("combo")
+                .and_then(|v| v.as_str())
+                .with_context(|| format!("step[{}] 'press' requires 'combo'", idx))?;
+        }
+        "extract" => {
+            if let Some(prop) = step.get("property").and_then(|v| v.as_str()) {
+                if !is_valid_extract_property(prop) {
+                    bail!(
+                        "step[{}] unsupported extract property '{}' (expected text|name|value|title|description|role|ref_id|row_text|native_id|bounds|all)",
+                        idx,
+                        prop
+                    );
+                }
+            } else if step.get("property").is_some_and(|v| !v.is_null()) {
+                bail!("step[{}] 'extract.property' must be a string", idx);
+            }
+            if let Some(lim) = step.get("limit") {
+                let n = lim
+                    .as_u64()
+                    .with_context(|| format!("step[{}] 'extract.limit' must be a positive integer", idx))?;
+                if n == 0 || n > 100 {
+                    bail!(
+                        "step[{}] 'extract.limit' must be between 1 and 100 (got {})",
+                        idx,
+                        n
+                    );
+                }
+            }
+        }
+        "repeat_until" => {
+            if !has_repeat_spec {
+                bail!("step[{}] action 'repeat_until' requires a 'repeat_until' condition object", idx);
+            }
+            let sub_steps = step
+                .get("steps")
+                .and_then(|v| v.as_array())
+                .with_context(|| format!("step[{}] action 'repeat_until' requires 'steps' array", idx))?;
+            if sub_steps.is_empty() {
+                bail!("step[{}] 'repeat_until.steps' must not be empty", idx);
+            }
+            if sub_steps.len() > MAX_REPEAT_SUBSTEPS {
+                bail!(
+                    "step[{}] 'repeat_until.steps' supports at most {} sub-steps (got {})",
+                    idx,
+                    MAX_REPEAT_SUBSTEPS,
+                    sub_steps.len()
+                );
+            }
+            let mut sub_preview = Vec::with_capacity(sub_steps.len());
+            for (si, sub) in sub_steps.iter().enumerate() {
+                sub_preview.push(validate_batch_step(sub, si, false)?);
+            }
+            preview["sub_steps"] = Value::Array(sub_preview);
+        }
+        other => bail!("step[{}] unsupported batch action '{}'", idx, other),
+    }
+
+    Ok(preview)
+}
+
+fn repeat_condition_met(spec: &Value, snap: &Value, initial_hash: Option<&str>) -> bool {
+    let cur_hash = snap
+        .get("frame_hash")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let text_ok = spec
+        .get("until_text")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .is_none_or(|t| tree_contains_text(snap, t));
+    let gone_ok = spec
+        .get("until_gone")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .is_none_or(|t| !tree_contains_text(snap, t));
+    let frame_ok = match spec.get("until_frame_changed") {
+        Some(Value::Bool(true)) => initial_hash.is_some_and(|prev| !cur_hash.is_empty() && cur_hash != prev),
+        Some(Value::String(prev)) if !prev.trim().is_empty() => !cur_hash.is_empty() && cur_hash != prev.trim(),
+        _ => true,
+    };
+    text_ok && gone_ok && frame_ok
+}
+
+fn field_matches(candidate: Option<&str>, needle: &str, exact: bool) -> bool {
+    let Some(raw) = candidate else {
+        return false;
+    };
+    if exact {
+        raw.trim().eq_ignore_ascii_case(needle)
+    } else {
+        raw.to_lowercase().contains(&needle.to_lowercase())
+    }
+}
+
+/// Extract structured element text/properties from a snapshot tree according to `spec`.
+pub fn extract_from_snapshot(snap: &Value, spec: &Value) -> Result<Value> {
+    let prop = spec
+        .get("property")
+        .and_then(|v| v.as_str())
+        .unwrap_or("text");
+    if !is_valid_extract_property(prop) {
+        bail!("Unsupported extract property '{}'", prop);
+    }
+    let exact = spec.get("exact").and_then(|v| v.as_bool()).unwrap_or(false);
+    let limit = spec
+        .get("limit")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(20)
+        .clamp(1, 100) as usize;
+
+    let role_filter = spec.get("role").and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty());
+    let text_filter = spec.get("text").and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty());
+    let name_filter = spec.get("name").and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty());
+    let value_filter = spec.get("value").and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty());
+    let native_id_filter = spec.get("native_id").and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty());
+
+    let mut matches = Vec::new();
+    let mut values = Vec::new();
+
+    #[allow(clippy::too_many_arguments)]
+    fn walk(
+        v: &Value,
+        prop: &str,
+        exact: bool,
+        limit: usize,
+        role_filter: Option<&str>,
+        text_filter: Option<&str>,
+        name_filter: Option<&str>,
+        value_filter: Option<&str>,
+        native_id_filter: Option<&str>,
+        matches: &mut Vec<Value>,
+        values: &mut Vec<Value>,
+    ) {
+        if matches.len() >= limit {
+            return;
+        }
+        match v {
+            Value::Array(arr) => {
+                for item in arr {
+                    walk(
+                        item,
+                        prop,
+                        exact,
+                        limit,
+                        role_filter,
+                        text_filter,
+                        name_filter,
+                        value_filter,
+                        native_id_filter,
+                        matches,
+                        values,
+                    );
+                    if matches.len() >= limit {
+                        break;
+                    }
+                }
+            }
+            Value::Object(map) => {
+                let is_pw = guard::node_is_password(map);
+                let role_str = map.get("role").and_then(|x| x.as_str());
+                let name_str = map
+                    .get("name")
+                    .or_else(|| map.get("title"))
+                    .and_then(|x| x.as_str());
+                let text_str = map.get("text").and_then(|x| x.as_str());
+                let desc_str = map.get("description").and_then(|x| x.as_str());
+                let val_str = map.get("value").and_then(|x| x.as_str());
+                let nid_str = map.get("native_id").and_then(|x| x.as_str());
+
+                let role_ok = role_filter.is_none_or(|f| field_matches(role_str, f, exact));
+                let name_ok = name_filter.is_none_or(|f| {
+                    field_matches(name_str, f, exact) || field_matches(text_str, f, exact)
+                });
+                let value_ok = value_filter.is_none_or(|f| {
+                    !is_pw && field_matches(val_str, f, exact)
+                });
+                let nid_ok = native_id_filter.is_none_or(|f| field_matches(nid_str, f, exact));
+                let text_ok = text_filter.is_none_or(|f| {
+                    field_matches(name_str, f, exact)
+                        || field_matches(text_str, f, exact)
+                        || field_matches(desc_str, f, exact)
+                        || (!is_pw && field_matches(val_str, f, exact))
+                });
+
+                if role_ok && name_ok && value_ok && nid_ok && text_ok {
+                    let mut redacted = false;
+                    let extracted_opt: Option<Value> = match prop {
+                        "text" => {
+                            let candidate = name_str
+                                .filter(|s| !s.trim().is_empty())
+                                .or_else(|| text_str.filter(|s| !s.trim().is_empty()))
+                                .or_else(|| desc_str.filter(|s| !s.trim().is_empty()));
+                            if let Some(s) = candidate {
+                                Some(json!(s))
+                            } else if let Some(s) = val_str.filter(|s| !s.trim().is_empty()) {
+                                if is_pw {
+                                    redacted = true;
+                                    Some(json!(determinism::REDACTED_PLACEHOLDER))
+                                } else {
+                                    Some(json!(s))
+                                }
+                            } else {
+                                None
+                            }
+                        }
+                        "name" => name_str
+                            .or(text_str)
+                            .filter(|s| !s.is_empty())
+                            .map(|s| json!(s)),
+                        "value" => map.get("value").and_then(|x| {
+                            if x.is_null() {
+                                None
+                            } else if is_pw {
+                                redacted = true;
+                                Some(json!(determinism::REDACTED_PLACEHOLDER))
+                            } else {
+                                Some(x.clone())
+                            }
+                        }),
+                        "title" => map.get("title").filter(|x| !x.is_null()).cloned(),
+                        "description" => map.get("description").filter(|x| !x.is_null()).cloned(),
+                        "role" => map.get("role").filter(|x| !x.is_null()).cloned(),
+                        "ref_id" => map
+                            .get("ref_id")
+                            .or_else(|| map.get("ref"))
+                            .filter(|x| !x.is_null())
+                            .cloned(),
+                        "row_text" => map.get("row_text").filter(|x| !x.is_null()).cloned(),
+                        "native_id" => map.get("native_id").filter(|x| !x.is_null()).cloned(),
+                        "bounds" => map.get("bounds").filter(|x| !x.is_null()).cloned(),
+                        "all" => {
+                            let mut obj = serde_json::Map::new();
+                            for k in ["ref_id", "role", "name", "title", "description", "native_id", "row_text", "bounds"] {
+                                if let Some(v) = map.get(k) {
+                                    if !v.is_null() {
+                                        obj.insert(k.to_string(), v.clone());
+                                    }
+                                }
+                            }
+                            for k in ["value", "text"] {
+                                if let Some(v) = map.get(k) {
+                                    if !v.is_null() {
+                                        if is_pw {
+                                            redacted = true;
+                                            obj.insert(k.to_string(), json!(determinism::REDACTED_PLACEHOLDER));
+                                        } else {
+                                            obj.insert(k.to_string(), v.clone());
+                                        }
+                                    }
+                                }
+                            }
+                            if obj.is_empty() { None } else { Some(Value::Object(obj)) }
+                        }
+                        _ => None,
+                    };
+
+                    if let Some(extracted_val) = extracted_opt {
+                        let mut m = serde_json::Map::new();
+                        if let Some(rid) = map.get("ref_id").or_else(|| map.get("ref")).and_then(|x| x.as_str()) {
+                            m.insert("ref_id".to_string(), json!(rid));
+                        }
+                        if let Some(r) = role_str {
+                            m.insert("role".to_string(), json!(r));
+                        }
+                        m.insert("value".to_string(), extracted_val.clone());
+                        if redacted {
+                            m.insert("value_redacted".to_string(), json!(true));
+                        }
+                        matches.push(Value::Object(m));
+                        values.push(extracted_val);
+                    }
+                }
+
+                if matches.len() < limit {
+                    for key in ["children", "elements", "matches"] {
+                        if let Some(child) = map.get(key) {
+                            walk(
+                                child,
+                                prop,
+                                exact,
+                                limit,
+                                role_filter,
+                                text_filter,
+                                name_filter,
+                                value_filter,
+                                native_id_filter,
+                                matches,
+                                values,
+                            );
+                            if matches.len() >= limit {
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let root = snap.get("tree").unwrap_or(snap);
+    walk(
+        root,
+        prop,
+        exact,
+        limit,
+        role_filter,
+        text_filter,
+        name_filter,
+        value_filter,
+        native_id_filter,
+        &mut matches,
+        &mut values,
+    );
+
+    Ok(json!({
+        "count": matches.len(),
+        "property": prop,
+        "values": values,
+        "matches": matches
+    }))
+}
+
 /// Annotate a `desktop_snapshot` JSON payload with `element_count`, `tree_status`, `frame_hash`, and a visual fallback hint when sparse.
 pub fn annotate_snapshot_density(val: &mut Value) {
     let count = count_snapshot_refs(val);
@@ -1148,6 +1843,40 @@ fn capture_window_snapshot(
     .ok()?;
     enrich_row_context(&mut snap);
     determinism::redact_password_values(&mut snap);
+    apply_snapshot_limits(&mut snap, DEFAULT_SNAPSHOT_TEXT_LIMIT, DEFAULT_SNAPSHOT_MAX_TREE_NODES);
+    annotate_snapshot_density(&mut snap);
+    determinism::record_snapshot(&snap);
+    Some(snap)
+}
+
+#[cfg(feature = "embedded")]
+fn capture_condition_snapshot(
+    adapter: &dyn agent_desktop_core::adapter::PlatformAdapter,
+    ctx: &agent_desktop_core::context::CommandContext,
+    app: Option<&str>,
+    window_id: Option<&str>,
+) -> Option<Value> {
+    let mut snap = agent_desktop_core::commands::snapshot::execute(
+        agent_desktop_core::commands::snapshot::SnapshotArgs {
+            app: app.map(String::from),
+            window_id: window_id.map(String::from),
+            max_depth: 8,
+            include_bounds: false,
+            interactive_only: false,
+            compact: true,
+            surface: agent_desktop_core::SnapshotSurface::Window,
+            skeleton: false,
+            root_ref: None,
+            timeout_ms: Some(1500),
+            force_electron_a11y: false,
+        },
+        adapter,
+        ctx,
+    )
+    .ok()?;
+    enrich_row_context(&mut snap);
+    determinism::redact_password_values(&mut snap);
+    apply_snapshot_limits(&mut snap, DEFAULT_SNAPSHOT_TEXT_LIMIT, DEFAULT_SNAPSHOT_MAX_TREE_NODES);
     annotate_snapshot_density(&mut snap);
     determinism::record_snapshot(&snap);
     Some(snap)
@@ -1265,8 +1994,10 @@ fn attach_post_action_observation(
             ctx,
         ) {
             Ok(mut snap) => {
+                let (text_limit, max_tree_nodes) = parse_snapshot_limits(args);
                 enrich_row_context(&mut snap);
                 determinism::redact_password_values(&mut snap);
+                apply_snapshot_limits(&mut snap, text_limit, max_tree_nodes);
                 annotate_snapshot_density(&mut snap);
                 determinism::record_snapshot(&snap);
                 result["post_snapshot"] = snap;
@@ -1473,6 +2204,288 @@ fn verify_write_readback(
 }
 
 #[cfg(feature = "embedded")]
+#[allow(clippy::too_many_arguments)]
+fn execute_batch_step_once(
+    idx: usize,
+    total_steps: usize,
+    step: &Value,
+    app: Option<&str>,
+    window_id: Option<&str>,
+    headed: bool,
+    allow_approved_hash: Option<&str>,
+    batch_settle_ms: Option<&Value>,
+    batch_skip_settle: Option<&Value>,
+    disable_loop_guard: bool,
+    loop_guard: &mut determinism::BatchLoopGuard,
+    adapter_ref: &dyn agent_desktop_core::adapter::PlatformAdapter,
+    ctx: &agent_desktop_core::context::CommandContext,
+) -> Result<Value> {
+    let action = step["action"].as_str().unwrap_or_default();
+    let step_app = step.get("app").and_then(|v| v.as_str()).or(app);
+    let step_wid = step.get("window_id").and_then(|v| v.as_str()).or(window_id);
+
+    if action == "wait" {
+        let ms = step.get("ms").and_then(|v| v.as_u64()).unwrap_or(300).min(15000);
+        std::thread::sleep(std::time::Duration::from_millis(ms));
+        return Ok(json!({ "index": idx, "action": "wait", "ms": ms, "status": "ok" }));
+    }
+
+    if action == "extract" {
+        let snap = capture_condition_snapshot(adapter_ref, ctx, step_app, step_wid)
+            .ok_or_else(|| {
+                anyhow::anyhow!(
+                    "desktop_batch failed at step[{}] (extract): could not capture accessibility snapshot",
+                    idx
+                )
+            })?;
+        let extracted = extract_from_snapshot(&snap, step)?;
+        return Ok(json!({
+            "index": idx,
+            "action": "extract",
+            "status": "ok",
+            "result": extracted
+        }));
+    }
+
+    if action == "click_text" {
+        let q = step
+            .get("text")
+            .and_then(|v| v.as_str())
+            .filter(|x| !x.trim().is_empty())
+            .or_else(|| {
+                step.get("near_text")
+                    .and_then(|v| v.as_str())
+                    .filter(|x| !x.trim().is_empty())
+            })
+            .unwrap_or_default();
+        let optional = step.get("optional").and_then(|v| v.as_bool()).unwrap_or(false);
+        let nth = step.get("nth").and_then(|v| v.as_u64()).unwrap_or(0).min(20) as usize;
+        let find_args = json!({
+            "app": step_app,
+            "window_id": step_wid,
+            "root_ref": step.get("root_ref").cloned().unwrap_or(Value::Null),
+            "text": q,
+            "near_text": step.get("near_text").cloned().unwrap_or(Value::Null),
+            "role": step.get("role").cloned().unwrap_or(Value::Null),
+            "native_id": step.get("native_id").cloned().unwrap_or(Value::Null),
+            "exact": step.get("exact").and_then(|v| v.as_bool()).unwrap_or(false),
+            "limit": (nth + 5).min(50)
+        });
+        let found = exec_single_desktop_step("desktop_find", &find_args, adapter_ref, ctx)?;
+        let matched_ref = found
+            .get("matches")
+            .and_then(|v| v.as_array())
+            .and_then(|arr| arr.get(nth))
+            .and_then(|m| m.get("ref_id"))
+            .and_then(|v| v.as_str())
+            .map(String::from);
+        if let Some(ref_id) = matched_ref {
+            let step_headed = step.get("headed").and_then(|v| v.as_bool()).unwrap_or(headed);
+            let mut click_args = json!({
+                "app": step_app,
+                "window_id": step_wid,
+                "ref_id": ref_id,
+                "headed": step_headed,
+                "return_snapshot": false,
+                "return_screenshot": false
+            });
+            if let Some(obj) = click_args.as_object_mut() {
+                if let Some(h) = allow_approved_hash {
+                    obj.insert(guard::APPROVED_HASH_KEY.into(), json!(h));
+                }
+                if let Some(v) = step.get("settle_ms").or(batch_settle_ms).cloned() {
+                    obj.insert("settle_ms".into(), v);
+                }
+                if let Some(v) = step.get("skip_settle").or(batch_skip_settle).cloned() {
+                    obj.insert("skip_settle".into(), v);
+                }
+            }
+            let step_ctx = agent_desktop_core::context::CommandContext::default().with_headed(step_headed);
+            let res = match exec_single_desktop_step("desktop_click", &click_args, adapter_ref, &step_ctx) {
+                Ok(r) => r,
+                Err(e) => {
+                    let msg = e.to_string();
+                    if let Some(pos) = msg.find(guard::ERROR_PREFIX_BLOCKED) {
+                        let j = msg[pos + guard::ERROR_PREFIX_BLOCKED.len()..].trim();
+                        if let Ok(mut pv) = serde_json::from_str::<Value>(j) {
+                            pv["failed_step_index"] = json!(idx);
+                            bail!("{}{}", guard::ERROR_PREFIX_BLOCKED, pv);
+                        }
+                    }
+                    return Err(e);
+                }
+            };
+            if !disable_loop_guard {
+                let eff = res.get("effect").and_then(|v| v.as_str());
+                let pfh = res.get("post_frame_hash").and_then(|v| v.as_str());
+                loop_guard.record_step(idx, "click_text", eff, pfh)?;
+            }
+            return Ok(json!({
+                "index": idx,
+                "action": "click_text",
+                "text": q,
+                "ref_id": ref_id,
+                "status": "ok",
+                "result": res
+            }));
+        } else if optional {
+            return Ok(json!({
+                "index": idx,
+                "action": "click_text",
+                "text": q,
+                "status": "skipped",
+                "matched": false
+            }));
+        } else {
+            bail!(
+                "desktop_batch failed at step[{}] (click_text '{}'): no matching element found (completed {}/{} steps)",
+                idx,
+                q,
+                idx,
+                total_steps
+            );
+        }
+    }
+
+    if action == "expect_text" || action == "expect_gone" {
+        let expected = step["text"].as_str().unwrap_or_default();
+        let wait_args = json!({
+            "app": step_app,
+            "window_id": step_wid,
+            "until_text": if action == "expect_text" { json!(expected) } else { Value::Null },
+            "until_gone": if action == "expect_gone" { json!(expected) } else { Value::Null },
+            "timeout_ms": step.get("timeout_ms").and_then(|v| v.as_u64()).unwrap_or(800).clamp(100, 15000),
+            "return_snapshot": false
+        });
+        let check = exec_single_desktop_step("desktop_wait_for", &wait_args, adapter_ref, ctx)?;
+        if !check.get("matched").and_then(|v| v.as_bool()).unwrap_or(false) {
+            bail!(
+                "[EXPECTATION_FAILED] desktop_batch halted at step[{}] ({} '{}'): condition not met within {}ms (completed {}/{} steps; remaining steps were NOT dispatched)",
+                idx,
+                action,
+                expected,
+                check.get("elapsed_ms").and_then(|v| v.as_u64()).unwrap_or(0),
+                idx,
+                total_steps
+            );
+        }
+        return Ok(json!({
+            "index": idx,
+            "action": action,
+            "text": expected,
+            "status": "matched",
+            "elapsed_ms": check.get("elapsed_ms")
+        }));
+    }
+
+    let mut step_args = step.clone();
+    if let Some(obj) = step_args.as_object_mut() {
+        obj.remove("if_text");
+        obj.remove("repeat_until");
+        obj.remove("as");
+        if !obj.contains_key("app") {
+            if let Some(t) = obj.get("target").and_then(|v| v.as_str()).map(String::from) {
+                obj.insert("app".into(), json!(t));
+            } else if let Some(a) = app {
+                obj.insert("app".into(), json!(a));
+            }
+        }
+        if !obj.contains_key("window_id") {
+            if let Some(w) = window_id {
+                obj.insert("window_id".into(), json!(w));
+            }
+        }
+        if !obj.contains_key("headed") {
+            obj.insert("headed".into(), json!(headed));
+        }
+        obj.insert("return_snapshot".into(), json!(false));
+        obj.insert("return_screenshot".into(), json!(false));
+        if let Some(h) = allow_approved_hash {
+            obj.insert(guard::APPROVED_HASH_KEY.into(), json!(h));
+        }
+        if !obj.contains_key("settle_ms") {
+            if let Some(v) = batch_settle_ms {
+                obj.insert("settle_ms".into(), v.clone());
+            }
+        }
+        if !obj.contains_key("skip_settle") {
+            if let Some(v) = batch_skip_settle {
+                obj.insert("skip_settle".into(), v.clone());
+            }
+        }
+    }
+
+    let sub_tool = match action {
+        "open_app" | "focus_window" => "desktop_focus_window",
+        "click" => "desktop_click",
+        "double_click" | "right_click" | "triple_click" | "hover" | "focus" => {
+            if let Some(obj) = step_args.as_object_mut() {
+                obj.insert("kind".into(), json!(action));
+            }
+            "desktop_click"
+        }
+        "set_value" | "clear" | "select" | "check" | "uncheck" | "toggle"
+        | "expand" | "collapse" | "scroll_to" => {
+            if let Some(obj) = step_args.as_object_mut() {
+                obj.insert("action".into(), json!(action));
+                if !obj.contains_key("value") {
+                    if let Some(t) = obj.get("text").cloned() {
+                        obj.insert("value".into(), t);
+                    }
+                }
+            }
+            "desktop_control"
+        }
+        "click_at" => "desktop_click_at",
+        "type" => "desktop_type",
+        "input_paste" => "desktop_input_paste",
+        "press" => "desktop_press",
+        "scroll_at" => "desktop_scroll_at",
+        other => bail!("step[{}] unsupported batch action '{}'", idx, other),
+    };
+
+    let step_ctx = agent_desktop_core::context::CommandContext::default()
+        .with_headed(step_args.get("headed").and_then(|v| v.as_bool()).unwrap_or(headed));
+
+    match exec_single_desktop_step(sub_tool, &step_args, adapter_ref, &step_ctx) {
+        Ok(res) => {
+            if !disable_loop_guard {
+                let eff = res.get("effect").and_then(|v| v.as_str());
+                let pfh = res.get("post_frame_hash").and_then(|v| v.as_str());
+                loop_guard.record_step(idx, action, eff, pfh)?;
+            }
+            Ok(json!({
+                "index": idx,
+                "action": action,
+                "status": "ok",
+                "result": res
+            }))
+        }
+        Err(e) => {
+            let msg = e.to_string();
+            if let Some(pos) = msg.find(guard::ERROR_PREFIX_BLOCKED) {
+                let j = msg[pos + guard::ERROR_PREFIX_BLOCKED.len()..].trim();
+                if let Ok(mut pv) = serde_json::from_str::<Value>(j) {
+                    pv["failed_step_index"] = json!(idx);
+                    bail!("{}{}", guard::ERROR_PREFIX_BLOCKED, pv);
+                }
+            }
+            if msg.contains(guard::ERROR_PREFIX_STALE) {
+                return Err(e);
+            }
+            bail!(
+                "desktop_batch failed at step[{}] ({}): {} (completed {}/{} steps)",
+                idx,
+                action,
+                e,
+                idx,
+                total_steps
+            );
+        }
+    }
+}
+
+#[cfg(feature = "embedded")]
 fn exec_single_desktop_step(
     tool: &str,
     args: &Value,
@@ -1521,7 +2534,6 @@ fn exec_single_desktop_step(
         },
         ClipboardFormat, DeliverySemantics, InteractionPolicy, SnapshotSurface,
     };
-    use anyhow::Context;
 
     let app = args.get("app").and_then(|v| v.as_str());
     let window_id = args.get("window_id").and_then(|v| v.as_str());
@@ -1593,6 +2605,8 @@ fn exec_single_desktop_step(
             .map_err(map_err)?;
             enrich_row_context(&mut val);
             determinism::redact_password_values(&mut val);
+            let (text_limit, max_tree_nodes) = parse_snapshot_limits(args);
+            apply_snapshot_limits(&mut val, text_limit, max_tree_nodes);
             annotate_snapshot_density(&mut val);
             determinism::record_snapshot(&val);
             if let Some(prev) = args.get("previous_frame").and_then(|v| v.as_str()) {
@@ -2261,44 +3275,7 @@ fn exec_single_desktop_step(
 
             let mut plan_preview = Vec::with_capacity(steps.len());
             for (idx, step) in steps.iter().enumerate() {
-                let action = step
-                    .get("action")
-                    .and_then(|v| v.as_str())
-                    .with_context(|| format!("step[{}] missing 'action'", idx))?;
-                match action {
-                    "open_app" | "focus_window" | "wait" => {}
-                    "click_text" => {
-                        let has_t = step.get("text").and_then(|v| v.as_str()).map(|x| !x.trim().is_empty()).unwrap_or(false);
-                        let has_n = step.get("near_text").and_then(|v| v.as_str()).map(|x| !x.trim().is_empty()).unwrap_or(false);
-                        if !has_t && !has_n {
-                            bail!("step[{}] 'click_text' requires 'text' or 'near_text'", idx);
-                        }
-                    }
-                    "click" | "double_click" | "right_click" | "triple_click" | "hover" | "focus"
-                    | "clear" | "check" | "uncheck" | "toggle" | "expand" | "collapse" | "scroll_to" => {
-                        step.get("ref_id").and_then(|v| v.as_str()).with_context(|| format!("step[{}] '{}' requires 'ref_id'", idx, action))?;
-                    }
-                    "set_value" | "select" => {
-                        step.get("ref_id").and_then(|v| v.as_str()).with_context(|| format!("step[{}] '{}' requires 'ref_id'", idx, action))?;
-                        step.get("value").or_else(|| step.get("text")).and_then(|v| v.as_str()).with_context(|| format!("step[{}] '{}' requires 'value' (or 'text')", idx, action))?;
-                    }
-                    "click_at" | "scroll_at" => {
-                        step.get("x").and_then(|v| v.as_f64()).with_context(|| format!("step[{}] '{}' requires numeric 'x'", idx, action))?;
-                        step.get("y").and_then(|v| v.as_f64()).with_context(|| format!("step[{}] '{}' requires numeric 'y'", idx, action))?;
-                    }
-                    "type" => {
-                        step.get("ref_id").and_then(|v| v.as_str()).with_context(|| format!("step[{}] 'type' requires 'ref_id'", idx))?;
-                        step.get("text").and_then(|v| v.as_str()).with_context(|| format!("step[{}] 'type' requires 'text'", idx))?;
-                    }
-                    "input_paste" | "expect_text" | "expect_gone" => {
-                        step.get("text").and_then(|v| v.as_str()).with_context(|| format!("step[{}] '{}' requires 'text'", idx, action))?;
-                    }
-                    "press" => {
-                        step.get("combo").and_then(|v| v.as_str()).with_context(|| format!("step[{}] 'press' requires 'combo'", idx))?;
-                    }
-                    other => bail!("step[{}] unsupported batch action '{}'", idx, other),
-                }
-                plan_preview.push(json!({ "index": idx, "action": action, "valid": true }));
+                plan_preview.push(validate_batch_step(step, idx, true)?);
             }
 
             if dry_run {
@@ -2338,236 +3315,239 @@ fn exec_single_desktop_step(
             let mut loop_guard = determinism::BatchLoopGuard::default();
 
             let mut step_results = Vec::with_capacity(steps.len());
+            let mut extracted_map = serde_json::Map::new();
+
             for (idx, step) in steps.iter().enumerate() {
                 if idx < resume_step {
                     step_results.push(json!({ "index": idx, "status": "resumed_skip" }));
                     continue;
                 }
                 let action = step["action"].as_str().unwrap_or_default();
+                let step_app = step.get("app").and_then(|v| v.as_str()).or(app);
+                let step_wid = step.get("window_id").and_then(|v| v.as_str()).or(window_id);
 
-                if action == "wait" {
-                    let ms = step.get("ms").and_then(|v| v.as_u64()).unwrap_or(300).min(15000);
-                    std::thread::sleep(std::time::Duration::from_millis(ms));
-                    step_results.push(json!({ "index": idx, "action": "wait", "ms": ms, "status": "ok" }));
-                    continue;
-                }
-
-                if action == "click_text" {
-                    let q = step.get("text").and_then(|v| v.as_str()).filter(|x| !x.trim().is_empty())
-                        .or_else(|| step.get("near_text").and_then(|v| v.as_str()).filter(|x| !x.trim().is_empty()))
-                        .unwrap_or_default();
-                    let optional = step.get("optional").and_then(|v| v.as_bool()).unwrap_or(false);
-                    let nth = step.get("nth").and_then(|v| v.as_u64()).unwrap_or(0).min(20) as usize;
-                    let find_args = json!({
-                        "app": step.get("app").and_then(|v| v.as_str()).or(app),
-                        "window_id": step.get("window_id").and_then(|v| v.as_str()).or(window_id),
-                        "root_ref": step.get("root_ref").cloned().unwrap_or(Value::Null),
-                        "text": q,
-                        "near_text": step.get("near_text").cloned().unwrap_or(Value::Null),
-                        "role": step.get("role").cloned().unwrap_or(Value::Null),
-                        "native_id": step.get("native_id").cloned().unwrap_or(Value::Null),
-                        "exact": step.get("exact").and_then(|v| v.as_bool()).unwrap_or(false),
-                        "limit": (nth + 5).min(50)
-                    });
-                    let found = exec_single_desktop_step("desktop_find", &find_args, adapter_ref, ctx)?;
-                    let matched_ref = found.get("matches").and_then(|v| v.as_array())
-                        .and_then(|arr| arr.get(nth))
-                        .and_then(|m| m.get("ref_id")).and_then(|v| v.as_str()).map(String::from);
-                    if let Some(ref_id) = matched_ref {
-                        let step_headed = step.get("headed").and_then(|v| v.as_bool()).unwrap_or(headed);
-                        let mut click_args = json!({
-                            "app": step.get("app").and_then(|v| v.as_str()).or(app),
-                            "window_id": step.get("window_id").and_then(|v| v.as_str()).or(window_id),
-                            "ref_id": ref_id,
-                            "headed": step_headed,
-                            "return_snapshot": false,
-                            "return_screenshot": false
-                        });
-                        if let Some(obj) = click_args.as_object_mut() {
-                            if let Some(ref h) = batch_approved_hash {
-                                if idx == resume_step {
-                                    obj.insert(guard::APPROVED_HASH_KEY.into(), json!(h));
-                                }
-                            }
-                            if let Some(v) = step.get("settle_ms").cloned().or_else(|| batch_settle_ms.clone()) {
-                                obj.insert("settle_ms".into(), v);
-                            }
-                            if let Some(v) = step.get("skip_settle").cloned().or_else(|| batch_skip_settle.clone()) {
-                                obj.insert("skip_settle".into(), v);
-                            }
-                        }
-                        let step_ctx = agent_desktop_core::context::CommandContext::default().with_headed(step_headed);
-                        let res = match exec_single_desktop_step("desktop_click", &click_args, adapter_ref, &step_ctx) {
-                            Ok(r) => r,
-                            Err(e) => {
-                                let msg = e.to_string();
-                                if let Some(pos) = msg.find(guard::ERROR_PREFIX_BLOCKED) {
-                                    let j = msg[pos + guard::ERROR_PREFIX_BLOCKED.len()..].trim();
-                                    if let Ok(mut pv) = serde_json::from_str::<Value>(j) {
-                                        pv["failed_step_index"] = json!(idx);
-                                        bail!("{}{}", guard::ERROR_PREFIX_BLOCKED, pv);
-                                    }
-                                }
-                                return Err(e);
-                            }
-                        };
-                        if !disable_loop_guard {
-                            let eff = res.get("effect").and_then(|v| v.as_str());
-                            let pfh = res.get("post_frame_hash").and_then(|v| v.as_str());
-                            loop_guard.record_step(idx, "click_text", eff, pfh)?;
-                        }
-                        step_results.push(json!({ "index": idx, "action": "click_text", "text": q, "ref_id": ref_id, "status": "ok", "result": res }));
-                    } else if optional {
-                        step_results.push(json!({ "index": idx, "action": "click_text", "text": q, "status": "skipped", "matched": false }));
-                    } else {
-                        bail!("desktop_batch failed at step[{}] (click_text '{}'): no matching element found (completed {}/{} steps)", idx, q, idx, steps.len());
-                    }
-                    continue;
-                }
-
-                if action == "expect_text" || action == "expect_gone" {
-                    let expected = step["text"].as_str().unwrap_or_default();
-                    let wait_args = json!({
-                        "app": step.get("app").and_then(|v| v.as_str()).or(app),
-                        "window_id": step.get("window_id").and_then(|v| v.as_str()).or(window_id),
-                        "until_text": if action == "expect_text" { json!(expected) } else { Value::Null },
-                        "until_gone": if action == "expect_gone" { json!(expected) } else { Value::Null },
-                        "timeout_ms": step.get("timeout_ms").and_then(|v| v.as_u64()).unwrap_or(800).clamp(100, 15000),
-                        "return_snapshot": false
-                    });
-                    let check = exec_single_desktop_step("desktop_wait_for", &wait_args, adapter_ref, ctx)?;
-                    if !check.get("matched").and_then(|v| v.as_bool()).unwrap_or(false) {
-                        bail!(
-                            "[EXPECTATION_FAILED] desktop_batch halted at step[{}] ({} '{}'): condition not met within {}ms (completed {}/{} steps; remaining steps were NOT dispatched)",
-                            idx,
-                            action,
-                            expected,
-                            check.get("elapsed_ms").and_then(|v| v.as_u64()).unwrap_or(0),
-                            idx,
-                            steps.len()
-                        );
-                    }
-                    step_results.push(json!({
-                        "index": idx,
-                        "action": action,
-                        "text": expected,
-                        "status": "matched",
-                        "elapsed_ms": check.get("elapsed_ms")
-                    }));
-                    continue;
-                }
-
-                let mut step_args = step.clone();
-                if let Some(obj) = step_args.as_object_mut() {
-                    if !obj.contains_key("app") {
-                        if let Some(t) = obj.get("target").and_then(|v| v.as_str()).map(String::from) {
-                            obj.insert("app".into(), json!(t));
-                        } else if let Some(a) = app {
-                            obj.insert("app".into(), json!(a));
-                        }
-                    }
-                    if !obj.contains_key("window_id") {
-                        if let Some(w) = window_id {
-                            obj.insert("window_id".into(), json!(w));
-                        }
-                    }
-                    if !obj.contains_key("headed") {
-                        obj.insert("headed".into(), json!(headed));
-                    }
-                    obj.insert("return_snapshot".into(), json!(false));
-                    obj.insert("return_screenshot".into(), json!(false));
-                    if let Some(ref h) = batch_approved_hash {
-                        if idx == resume_step {
-                            obj.insert(guard::APPROVED_HASH_KEY.into(), json!(h));
-                        }
-                    }
-                    if !obj.contains_key("settle_ms") {
-                        if let Some(ref v) = batch_settle_ms {
-                            obj.insert("settle_ms".into(), v.clone());
-                        }
-                    }
-                    if !obj.contains_key("skip_settle") {
-                        if let Some(ref v) = batch_skip_settle {
-                            obj.insert("skip_settle".into(), v.clone());
-                        }
-                    }
-                }
-
-                let sub_tool = match action {
-                    "open_app" | "focus_window" => "desktop_focus_window",
-                    "click" => "desktop_click",
-                    "double_click" | "right_click" | "triple_click" | "hover" | "focus" => {
-                        if let Some(obj) = step_args.as_object_mut() {
-                            obj.insert("kind".into(), json!(action));
-                        }
-                        "desktop_click"
-                    }
-                    "set_value" | "clear" | "select" | "check" | "uncheck" | "toggle"
-                    | "expand" | "collapse" | "scroll_to" => {
-                        if let Some(obj) = step_args.as_object_mut() {
-                            obj.insert("action".into(), json!(action));
-                            if !obj.contains_key("value") {
-                                if let Some(t) = obj.get("text").cloned() {
-                                    obj.insert("value".into(), t);
-                                }
-                            }
-                        }
-                        "desktop_control"
-                    }
-                    "click_at" => "desktop_click_at",
-                    "type" => "desktop_type",
-                    "input_paste" => "desktop_input_paste",
-                    "press" => "desktop_press",
-                    "scroll_at" => "desktop_scroll_at",
-                    other => bail!("step[{}] unsupported batch action '{}'", idx, other),
-                };
-
-                let step_ctx = agent_desktop_core::context::CommandContext::default()
-                    .with_headed(step_args.get("headed").and_then(|v| v.as_bool()).unwrap_or(headed));
-
-                match exec_single_desktop_step(sub_tool, &step_args, adapter_ref, &step_ctx) {
-                    Ok(res) => {
-                        if !disable_loop_guard {
-                            let eff = res.get("effect").and_then(|v| v.as_str());
-                            let pfh = res.get("post_frame_hash").and_then(|v| v.as_str());
-                            loop_guard.record_step(idx, action, eff, pfh)?;
-                        }
+                // Optional conditional guard: skip step when current window tree lacks `if_text`.
+                if let Some(cond) = step
+                    .get("if_text")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    let cond_snap = capture_condition_snapshot(adapter_ref, ctx, step_app, step_wid)
+                        .ok_or_else(|| {
+                            anyhow::anyhow!(
+                                "desktop_batch failed at step[{}] ({}): could not capture snapshot for if_text '{}'",
+                                idx,
+                                action,
+                                cond
+                            )
+                        })?;
+                    if !tree_contains_text(&cond_snap, cond) {
                         step_results.push(json!({
                             "index": idx,
                             "action": action,
-                            "status": "ok",
-                            "result": res
+                            "status": "skipped",
+                            "reason": "if_text_not_matched",
+                            "if_text": cond
                         }));
-                    }
-                    Err(e) => {
-                        let msg = e.to_string();
-                        if let Some(pos) = msg.find(guard::ERROR_PREFIX_BLOCKED) {
-                            let j = msg[pos + guard::ERROR_PREFIX_BLOCKED.len()..].trim();
-                            if let Ok(mut pv) = serde_json::from_str::<Value>(j) {
-                                pv["failed_step_index"] = json!(idx);
-                                bail!("{}{}", guard::ERROR_PREFIX_BLOCKED, pv);
-                            }
-                        }
-                        if msg.contains(guard::ERROR_PREFIX_STALE) {
-                            return Err(e);
-                        }
-                        bail!(
-                            "desktop_batch failed at step[{}] ({}): {} (completed {}/{} steps)",
-                            idx,
-                            action,
-                            e,
-                            idx,
-                            steps.len()
-                        );
+                        continue;
                     }
                 }
+
+                let approved_for_step = if idx == resume_step {
+                    batch_approved_hash.as_deref()
+                } else {
+                    None
+                };
+
+                // Bounded repeat_until loop (either dedicated action='repeat_until' or modifier on any step).
+                let step_outcome = if let Some(repeat_spec) = step.get("repeat_until").filter(|v| !v.is_null()) {
+                    let max_attempts = repeat_spec
+                        .get("max_attempts")
+                        .and_then(|v| v.as_u64())
+                        .map(|n| n as usize)
+                        .unwrap_or(DEFAULT_REPEAT_MAX_ATTEMPTS)
+                        .clamp(1, HARD_MAX_REPEAT_ATTEMPTS);
+                    let interval_ms = repeat_spec
+                        .get("interval_ms")
+                        .and_then(|v| v.as_u64())
+                        .unwrap_or(DEFAULT_REPEAT_INTERVAL_MS)
+                        .min(MAX_REPEAT_INTERVAL_MS);
+                    let optional = step.get("optional").and_then(|v| v.as_bool()).unwrap_or(false);
+                    let wait_frame_bool = repeat_spec
+                        .get("until_frame_changed")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false);
+
+                    let initial_snap = capture_condition_snapshot(adapter_ref, ctx, step_app, step_wid);
+                    let initial_hash = initial_snap
+                        .as_ref()
+                        .and_then(|s| s.get("frame_hash").and_then(|v| v.as_str()).map(String::from));
+
+                    let already_satisfied = !wait_frame_bool
+                        && initial_snap
+                            .as_ref()
+                            .is_some_and(|snap| repeat_condition_met(repeat_spec, snap, initial_hash.as_deref()));
+
+                    if already_satisfied {
+                        json!({
+                            "index": idx,
+                            "action": action,
+                            "status": "matched",
+                            "attempts": 0,
+                            "already_satisfied": true
+                        })
+                    } else {
+                        let mut prev_hash = initial_hash.clone();
+                        let mut attempts_done = 0usize;
+                        let mut matched = false;
+                        let mut last_result = Value::Null;
+                        let inner_steps_opt = if action == "repeat_until" {
+                            step.get("steps").and_then(|v| v.as_array())
+                        } else {
+                            None
+                        };
+
+                        for attempt in 1..=max_attempts {
+                            attempts_done = attempt;
+                            if let Some(inner_steps) = inner_steps_opt {
+                                let mut sub_out = Vec::with_capacity(inner_steps.len());
+                                for (si, sub) in inner_steps.iter().enumerate() {
+                                    let sr = execute_batch_step_once(
+                                        si,
+                                        inner_steps.len(),
+                                        sub,
+                                        step_app,
+                                        step_wid,
+                                        headed,
+                                        if attempt == 1 && si == 0 { approved_for_step } else { None },
+                                        batch_settle_ms.as_ref(),
+                                        batch_skip_settle.as_ref(),
+                                        true,
+                                        &mut loop_guard,
+                                        adapter_ref,
+                                        ctx,
+                                    )?;
+                                    sub_out.push(sr);
+                                }
+                                last_result = json!({ "sub_steps": sub_out });
+                            } else {
+                                last_result = execute_batch_step_once(
+                                    idx,
+                                    steps.len(),
+                                    step,
+                                    app,
+                                    window_id,
+                                    headed,
+                                    if attempt == 1 { approved_for_step } else { None },
+                                    batch_settle_ms.as_ref(),
+                                    batch_skip_settle.as_ref(),
+                                    true,
+                                    &mut loop_guard,
+                                    adapter_ref,
+                                    ctx,
+                                )?;
+                            }
+
+                            if interval_ms > 0 {
+                                std::thread::sleep(std::time::Duration::from_millis(interval_ms));
+                            }
+
+                            if let Some(post_snap) = capture_condition_snapshot(adapter_ref, ctx, step_app, step_wid) {
+                                let post_hash = post_snap
+                                    .get("frame_hash")
+                                    .and_then(|v| v.as_str())
+                                    .map(String::from);
+                                let satisfied = repeat_condition_met(repeat_spec, &post_snap, initial_hash.as_deref());
+                                if !disable_loop_guard && !satisfied {
+                                    let eff = match (prev_hash.as_deref(), post_hash.as_deref()) {
+                                        (Some(a), Some(b)) if a == b => Some("no_change"),
+                                        (Some(a), Some(b)) if a != b => Some("ui_changed"),
+                                        _ => last_result
+                                            .get("result")
+                                            .and_then(|r| r.get("effect"))
+                                            .and_then(|v| v.as_str()),
+                                    };
+                                    loop_guard.record_step(idx, action, eff, post_hash.as_deref())?;
+                                }
+                                if satisfied {
+                                    matched = true;
+                                    break;
+                                }
+                                prev_hash = post_hash;
+                            }
+                        }
+
+                        if matched {
+                            json!({
+                                "index": idx,
+                                "action": action,
+                                "status": "matched",
+                                "attempts": attempts_done,
+                                "result": last_result
+                            })
+                        } else if optional {
+                            json!({
+                                "index": idx,
+                                "action": action,
+                                "status": "max_attempts_reached",
+                                "matched": false,
+                                "attempts": attempts_done,
+                                "result": last_result
+                            })
+                        } else {
+                            bail!(
+                                "[REPEAT_UNTIL_EXHAUSTED] desktop_batch step[{}] ({}): condition not met after {} attempt(s)",
+                                idx,
+                                action,
+                                max_attempts
+                            );
+                        }
+                    }
+                } else {
+                    execute_batch_step_once(
+                        idx,
+                        steps.len(),
+                        step,
+                        app,
+                        window_id,
+                        headed,
+                        approved_for_step,
+                        batch_settle_ms.as_ref(),
+                        batch_skip_settle.as_ref(),
+                        disable_loop_guard,
+                        &mut loop_guard,
+                        adapter_ref,
+                        ctx,
+                    )?
+                };
+
+                if let Some(alias) = step
+                    .get("as")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    let val_to_store = step_outcome
+                        .get("result")
+                        .and_then(|r| r.get("values"))
+                        .or_else(|| step_outcome.get("result"))
+                        .cloned()
+                        .unwrap_or(Value::Null);
+                    extracted_map.insert(alias.to_string(), val_to_store);
+                }
+
+                step_results.push(step_outcome);
             }
 
-            let val = json!({
+            let mut val = json!({
                 "status": "ok",
                 "completed_steps": step_results.len(),
                 "steps": step_results
             });
+            if !extracted_map.is_empty() {
+                val["extracted"] = Value::Object(extracted_map);
+            }
             Ok(attach_post_action_observation(val, args, adapter_ref, ctx, 350))
         }
         "desktop_list_windows" => list_windows::execute(
@@ -3041,5 +4021,114 @@ mod tests {
         let a = json!({ "tree": { "role": "Window", "children": [{ "role": "Text", "name": "12:34:56" }] } });
         let b = json!({ "tree": { "role": "Window", "children": [{ "role": "Text", "name": "12:34:57" }] } });
         assert_eq!(compute_frame_hash(&a), compute_frame_hash(&b));
+    }
+
+    #[test]
+    fn apply_snapshot_limits_truncates_text_and_caps_nodes() {
+        let long_text = "a".repeat(80);
+        let mut children = Vec::new();
+        for i in 0..15 {
+            children.push(json!({
+                "ref_id": format!("@s1:e{}", i + 1),
+                "role": "Button",
+                "name": format!("{}-{}", i, long_text)
+            }));
+        }
+        let mut snap = json!({
+            "snapshot_id": "s1",
+            "tree": {
+                "role": "Window",
+                "children": children
+            }
+        });
+        apply_snapshot_limits(&mut snap, 20, 10);
+        assert_eq!(snap["truncated"], true);
+        assert_eq!(snap["returned_nodes"], 10);
+        assert_eq!(snap["omitted_nodes"], 6);
+        assert!(snap["text_truncated_fields"].as_u64().unwrap() >= 9);
+        let kept = snap["tree"]["children"].as_array().unwrap();
+        assert_eq!(kept.len(), 9);
+        let first_name = kept[0]["name"].as_str().unwrap();
+        assert_eq!(first_name.chars().count(), 20);
+        assert!(first_name.ends_with('…'));
+    }
+
+    #[test]
+    fn validate_batch_step_supports_if_text_repeat_until_and_extract() {
+        let step_if = json!({
+            "action": "click_text",
+            "text": "Confirm",
+            "if_text": "Dialog"
+        });
+        let p = validate_batch_step(&step_if, 0, true).unwrap();
+        assert_eq!(p["if_text"], "Dialog");
+
+        let step_repeat = json!({
+            "action": "repeat_until",
+            "repeat_until": { "until_text": "Done", "max_attempts": 4, "interval_ms": 100 },
+            "steps": [
+                { "action": "scroll_at", "x": 500, "y": 500, "direction": "down" }
+            ]
+        });
+        let pr = validate_batch_step(&step_repeat, 1, true).unwrap();
+        assert_eq!(pr["repeat_until"], true);
+        assert_eq!(pr["sub_steps"].as_array().unwrap().len(), 1);
+
+        let nested = json!({
+            "action": "repeat_until",
+            "repeat_until": { "until_text": "Done" },
+            "steps": [
+                { "action": "repeat_until", "repeat_until": { "until_text": "Inner" }, "steps": [{ "action": "wait" }] }
+            ]
+        });
+        assert!(validate_batch_step(&nested, 2, true).is_err());
+
+        let too_many = json!({
+            "action": "wait",
+            "repeat_until": { "until_text": "Done", "max_attempts": 99 }
+        });
+        assert!(validate_batch_step(&too_many, 3, true).is_err());
+
+        let bad_extract = json!({ "action": "extract", "property": "invalid_prop" });
+        assert!(validate_batch_step(&bad_extract, 4, true).is_err());
+
+        let ok_extract = json!({ "action": "extract", "role": "StaticText", "property": "text", "limit": 5, "as": "labels" });
+        let pe = validate_batch_step(&ok_extract, 5, true).unwrap();
+        assert_eq!(pe["extract_as"], "labels");
+    }
+
+    #[test]
+    fn extract_from_snapshot_filters_and_redacts_passwords() {
+        let snap = json!({
+            "frame_hash": "hash1",
+            "tree": {
+                "role": "Window",
+                "children": [
+                    { "ref_id": "@s1:e1", "role": "StaticText", "name": "Order #1001" },
+                    { "ref_id": "@s1:e2", "role": "StaticText", "name": "Order #1002" },
+                    { "ref_id": "@s1:e3", "role": "AXSecureTextField", "name": "Password", "value": "secret123" }
+                ]
+            }
+        });
+        let extracted = extract_from_snapshot(
+            &snap,
+            &json!({ "role": "StaticText", "text": "Order", "property": "text", "limit": 10 }),
+        )
+        .unwrap();
+        assert_eq!(extracted["count"], 2);
+        assert_eq!(extracted["values"], json!(["Order #1001", "Order #1002"]));
+
+        let pw_extracted = extract_from_snapshot(
+            &snap,
+            &json!({ "role": "AXSecureTextField", "property": "value" }),
+        )
+        .unwrap();
+        assert_eq!(pw_extracted["count"], 1);
+        assert_eq!(pw_extracted["values"][0], determinism::REDACTED_PLACEHOLDER);
+        assert_eq!(pw_extracted["matches"][0]["value_redacted"], true);
+
+        assert!(repeat_condition_met(&json!({ "until_text": "Order #1001" }), &snap, Some("hash1")));
+        assert!(!repeat_condition_met(&json!({ "until_frame_changed": true }), &snap, Some("hash1")));
+        assert!(repeat_condition_met(&json!({ "until_frame_changed": true }), &snap, Some("hash0")));
     }
 }

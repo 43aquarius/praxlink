@@ -345,6 +345,8 @@ class LocalMcpServer(private val context: Context) {
         put(toolDef("desktop_snapshot", "Capture accessibility UI hierarchy with element refs.", JSONObject().apply {
             put("compact", prop("boolean", "Compact interactive-only tree"))
             put("max_elements", prop("integer", "Max elements to return"))
+            put("max_tree_nodes", prop("integer", "Max tree nodes traversed/returned (default 250)"))
+            put("text_limit", prop("integer", "Max chars per node text field (default 256)"))
             put("root_ref", prop("string", "Subtree ref drilldown (e.g. e5)"))
             put("virtual_display", prop("boolean", "Target virtual display"))
         }))

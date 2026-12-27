@@ -628,13 +628,30 @@ class AndroidToolExecutor(private val context: Context) {
         val rootRef = args.optString("root_ref", "").ifBlank { null }
         val previousFrame = args.optString("previous_frame", "").ifBlank { null }
         val visibleOnly = args.optBoolean("visible_only", true)
+        val textLimit = args.optInt("text_limit", 256).coerceIn(16, 4000)
+        val rawMaxNodes = if (args.has("max_tree_nodes")) {
+            args.optInt("max_tree_nodes", 250)
+        } else {
+            args.optInt("max_elements", 250)
+        }
+        val maxTreeNodes = rawMaxNodes.coerceIn(10, 2000)
 
         a11y(enableOnDemand = true)?.let { svc ->
             val effDisplayId = rootRef?.let { svc.getCachedRef(it)?.displayId } ?: displayId
             ensureScreenReady(effDisplayId, allowUnlock = true)
             val (effW, effH) = screenSizeForDisplay(effDisplayId)
             return svc.captureSnapshot(
-                effW, effH, maxDepth, interactiveOnly, compact, rootRef, previousFrame, visibleOnly, effDisplayId
+                effW,
+                effH,
+                maxDepth,
+                interactiveOnly,
+                compact,
+                rootRef,
+                previousFrame,
+                visibleOnly,
+                effDisplayId,
+                textLimit,
+                maxTreeNodes
             ).toString()
         }
 
@@ -645,12 +662,19 @@ class AndroidToolExecutor(private val context: Context) {
         ensureScreenReady(0, allowUnlock = true)
         shizuku()?.let { sz ->
             val xml = sz.dumpUiXml()
+            val xmlCharLimit = (textLimit * maxTreeNodes.coerceAtMost(200)).coerceAtMost(24000)
+            val truncated = xml.length > xmlCharLimit
             return JSONObject().apply {
                 put("engine", "shizuku_uiautomator")
                 put("display_id", 0)
                 put("tree_status", if (xml.contains("<node")) "rich" else "empty")
                 put("coord_space", "0..1000")
-                put("xml", xml.take(24000))
+                put("truncated", truncated)
+                put("limits", JSONObject().apply {
+                    put("text_limit", textLimit)
+                    put("max_tree_nodes", maxTreeNodes)
+                })
+                put("xml", xml.take(xmlCharLimit))
             }.toString()
         }
 

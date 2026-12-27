@@ -231,7 +231,9 @@ class ForgeDockAccessibilityService : AccessibilityService() {
         rootRef: String? = null,
         previousFrame: String? = null,
         visibleOnly: Boolean = true,
-        displayId: Int = 0
+        displayId: Int = 0,
+        textLimit: Int = 256,
+        maxTreeNodes: Int = 250
     ): JSONObject {
         val cachedRoot = if (!rootRef.isNullOrBlank()) {
             refCache[rootRef]
@@ -253,12 +255,28 @@ class ForgeDockAccessibilityService : AccessibilityService() {
             refCache.clear()
         }
 
+        val effectiveTextLimit = textLimit.coerceIn(16, 4000)
+        val effectiveMaxNodes = maxTreeNodes.coerceIn(10, 2000)
+        val maxVisited = (effectiveMaxNodes * 8).coerceAtMost(8000)
         val counter = AtomicInteger(0)
+        val visited = AtomicInteger(0)
+        var omittedNodes = 0
+        var textTruncatedFields = 0
         val hashBuilder = StringBuilder()
         val maxRawDepth = (maxDepth + 36).coerceAtMost(64)
 
+        fun truncateField(raw: String): String {
+            if (raw.length <= effectiveTextLimit) return raw
+            textTruncatedFields += 1
+            return raw.take(effectiveTextLimit - 1) + "…"
+        }
+
         fun walk(node: AccessibilityNodeInfo?, rawDepth: Int, semDepth: Int, path: List<Int>): JSONObject? {
-            if (node == null || rawDepth > maxRawDepth || semDepth > maxDepth || counter.get() >= 250) return null
+            if (node == null || rawDepth > maxRawDepth || semDepth > maxDepth) return null
+            if (counter.get() >= effectiveMaxNodes || visited.incrementAndGet() > maxVisited) {
+                omittedNodes += 1
+                return null
+            }
             val rect = Rect()
             node.getBoundsInScreen(rect)
             val childCount = node.childCount
@@ -271,8 +289,8 @@ class ForgeDockAccessibilityService : AccessibilityService() {
                 }
             }
 
-            val text = node.text?.toString()?.trim().orEmpty()
-            val desc = node.contentDescription?.toString()?.trim().orEmpty()
+            val text = truncateField(node.text?.toString()?.trim().orEmpty())
+            val desc = truncateField(node.contentDescription?.toString()?.trim().orEmpty())
             val viewId = node.viewIdResourceName?.substringAfterLast("/")?.trim().orEmpty()
             val cls = node.className?.toString()?.substringAfterLast(".")?.trim().orEmpty()
             val clickable = node.isClickable || node.isLongClickable || node.isEditable || node.isCheckable
@@ -353,6 +371,7 @@ class ForgeDockAccessibilityService : AccessibilityService() {
             }
         }
 
+        val isTruncated = omittedNodes > 0 || textTruncatedFields > 0
         return JSONObject().apply {
             put("snapshot_id", snapId)
             put("package", activeRoot?.packageName?.toString() ?: "unknown")
@@ -362,6 +381,13 @@ class ForgeDockAccessibilityService : AccessibilityService() {
             put("frame_hash", frameHash)
             put("coord_space", "0..1000")
             put("compact", compact)
+            put("truncated", isTruncated)
+            put("limits", JSONObject().apply {
+                put("text_limit", effectiveTextLimit)
+                put("max_tree_nodes", effectiveMaxNodes)
+            })
+            if (omittedNodes > 0) put("omitted_nodes", omittedNodes)
+            if (textTruncatedFields > 0) put("text_truncated_fields", textTruncatedFields)
             put("tree", tree ?: JSONObject.NULL)
         }
     }

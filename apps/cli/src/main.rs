@@ -20,6 +20,9 @@ use std::{collections::HashMap, net::SocketAddr, path::PathBuf, sync::Arc};
 use tokio::sync::broadcast;
 use tracing_subscriber::EnvFilter;
 
+mod doctor;
+mod install_mcp;
+
 #[derive(Parser)]
 #[command(
     name = "praxlink",
@@ -104,6 +107,58 @@ enum Commands {
     Addon {
         #[command(subcommand)]
         action: AddonCommands,
+    },
+    /// Diagnose local PraxLink runtime, workspace, config, paths, and optional dependencies
+    Doctor {
+        #[arg(long, default_value = ".")]
+        workspace: PathBuf,
+        #[arg(long, default_value = ".praxlink/skills")]
+        skills_dir: PathBuf,
+        /// Optional upstream MCP config JSON to validate
+        #[arg(long)]
+        mcp_config: Option<PathBuf>,
+        /// Optional Hub URL or host:port to probe /health
+        #[arg(long)]
+        hub: Option<String>,
+        /// Emit structured JSON report
+        #[arg(long, default_value_t = false)]
+        json: bool,
+        /// Exit non-zero on warnings as well as failures
+        #[arg(long, default_value_t = false)]
+        strict: bool,
+    },
+    /// Generate or safely merge PraxLink MCP client configuration (JSON)
+    InstallMcp {
+        /// Target client: claude-desktop | claude-code | cursor | windsurf | vscode | cline | all
+        #[arg(long)]
+        target: Option<String>,
+        /// Custom MCP JSON config file path (overrides default path for target)
+        #[arg(long)]
+        path: Option<PathBuf>,
+        /// Server entry name under mcpServers (or servers for vscode)
+        #[arg(long, default_value = "praxlink")]
+        name: String,
+        /// PraxLink Streamable HTTP MCP endpoint URL
+        #[arg(long, default_value = "http://127.0.0.1:8765/mcp")]
+        url: String,
+        /// Optional Bearer token (or path token with --path-auth); reads PRAXLINK_MCP_TOKEN
+        #[arg(long, env = "PRAXLINK_MCP_TOKEN")]
+        token: Option<String>,
+        /// Embed token in URL path (/mcp/<token>) instead of Authorization header
+        #[arg(long, default_value_t = false)]
+        path_auth: bool,
+        /// Print merged JSON preview without modifying any files
+        #[arg(long, default_value_t = false)]
+        dry_run: bool,
+        /// Skip creating <file>.bak backup before overwriting an existing file
+        #[arg(long, default_value_t = false)]
+        no_backup: bool,
+        /// Preserve existing server entry with the same name instead of updating it
+        #[arg(long, default_value_t = false)]
+        keep_existing: bool,
+        /// Emit structured JSON output
+        #[arg(long, default_value_t = false)]
+        json: bool,
     },
 }
 
@@ -286,6 +341,48 @@ async fn main() -> Result<()> {
         }
         Commands::Addon { action } => {
             handle_addon_cli(action).await?;
+        }
+        Commands::Doctor {
+            workspace,
+            skills_dir,
+            mcp_config,
+            hub,
+            json,
+            strict,
+        } => {
+            doctor::run_doctor(doctor::DoctorOptions {
+                workspace,
+                skills_dir,
+                mcp_config,
+                hub_addr: hub,
+                json,
+                strict,
+            })?;
+        }
+        Commands::InstallMcp {
+            target,
+            path,
+            name,
+            url,
+            token,
+            path_auth,
+            dry_run,
+            no_backup,
+            keep_existing,
+            json,
+        } => {
+            install_mcp::run_install_mcp(install_mcp::InstallMcpOptions {
+                target,
+                path,
+                name,
+                url,
+                token,
+                path_auth,
+                dry_run,
+                no_backup,
+                keep_existing,
+                json,
+            })?;
         }
     }
     Ok(())
