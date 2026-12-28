@@ -362,7 +362,7 @@ pub async fn exec_pc_window_list() -> Result<String> {
         let items: Vec<Value> = text
             .lines()
             .filter_map(|line| {
-                let mut parts = line.splitn(3, '	');
+                let mut parts = line.splitn(3, '\t');
                 let pid = parts.next()?.trim().parse::<u32>().ok()?;
                 let process = parts.next()?.trim().to_string();
                 let title = parts.next().unwrap_or("").trim().to_string();
