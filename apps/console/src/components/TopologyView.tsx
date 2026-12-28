@@ -4,6 +4,7 @@ import type {
   DockerContainer,
   NodeInfo,
   NodeInvokeResult,
+  ProcessEntry,
   SysInfo,
   WindowEntry,
 } from '../types';
@@ -16,6 +17,61 @@ interface TopologyViewProps {
   pendingCount: number;
   onToggleNodeTrust: (nodeId: string, trusted: boolean) => Promise<void>;
   onOpenApprovals: () => void;
+}
+
+function normalizeWindows(raw: unknown): WindowEntry[] {
+  let data: unknown = raw;
+  if (typeof data === 'string') {
+    const trimmed = data.trim();
+    if (!trimmed) return [];
+    if (trimmed.startsWith('[') || trimmed.startsWith('{')) {
+      try {
+        data = JSON.parse(trimmed);
+      } catch {
+        // fall through to plain-text parsing
+      }
+    }
+    if (typeof data === 'string') {
+      // Fallback parser for plain wmctrl -lp output: <wid> <desktop> <pid> <host> <title...>
+      const out: WindowEntry[] = [];
+      for (const line of data.split(/\r?\n/)) {
+        const t = line.trim();
+        if (!t) continue;
+        const m = t.match(/^\S+\s+\S+\s+(\d+)\s+\S+\s+(.*)$/);
+        if (m) {
+          out.push({ pid: Number(m[1]), process: '-', title: m[2].trim() });
+        } else {
+          out.push({ title: t });
+        }
+      }
+      return out;
+    }
+  }
+  let arr: unknown[] = [];
+  if (Array.isArray(data)) {
+    arr = data;
+  } else if (data && typeof data === 'object') {
+    const obj = data as Record<string, unknown>;
+    if (Array.isArray(obj.windows)) {
+      arr = obj.windows;
+    } else {
+      arr = [obj];
+    }
+  }
+  return arr
+    .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+    .map((item) => {
+      const rawPid = item.pid ?? item.Id ?? item.PID;
+      const pidNum = typeof rawPid === 'number' ? rawPid : Number(rawPid);
+      const proc = item.process ?? item.ProcessName ?? item.app ?? item.App;
+      const title = item.title ?? item.MainWindowTitle ?? item.Title;
+      return {
+        pid: Number.isFinite(pidNum) ? pidNum : undefined,
+        process: proc !== undefined && proc !== null ? String(proc) : undefined,
+        title: title !== undefined && title !== null ? String(title) : undefined,
+      };
+    })
+    .filter((w) => w.pid !== undefined || w.process || w.title);
 }
 
 const SHELL_PRESETS = ['uptime', 'df -h', 'free -h', 'git status -sb', 'whoami'];
@@ -59,7 +115,7 @@ export const TopologyView: React.FC<TopologyViewProps> = ({
   const [confirmKillPid, setConfirmKillPid] = useState<number | null>(null);
   const [busyTrustNode, setBusyTrustNode] = useState<string | null>(null);
   const [screenImg, setScreenImg] = useState<string | null>(null);
-  const [screenMeta, setScreenMeta] = useState<{ ms: number; kb: number } | null>(null);
+  const [screenMeta, setScreenMeta] = useState<{ ms: number; kb: number; dims?: string } | null>(null);
   const [screenErr, setScreenErr] = useState<string | null>(null);
   const [screenLoading, setScreenLoading] = useState(false);
   const [screenGrid, setScreenGrid] = useState(false);
@@ -68,6 +124,16 @@ export const TopologyView: React.FC<TopologyViewProps> = ({
   const screenReqRef = useRef(0);
   const winReqRef = useRef(0);
   const dockerReqRef = useRef(0);
+  const procReqRef = useRef(0);
+
+  const [allProcesses, setAllProcesses] = useState<ProcessEntry[]>([]);
+  const [procTotal, setProcTotal] = useState<number>(0);
+  const [procCpuUnit, setProcCpuUnit] = useState<'pct' | 'sec'>('pct');
+  const [procLoading, setProcLoading] = useState(false);
+  const [procError, setProcError] = useState<string | null>(null);
+  const [procFilter, setProcFilter] = useState('');
+  const [procSortKey, setProcSortKey] = useState<'mem' | 'cpu' | 'pid' | 'name'>('mem');
+  const [procSortDesc, setProcSortDesc] = useState(true);
 
   const captureScreen = async (nodeId: string) => {
     const reqId = ++screenReqRef.current;
@@ -99,19 +165,25 @@ export const TopologyView: React.FC<TopologyViewProps> = ({
           // leave as string
         }
       }
-      const b64 =
-        payload && typeof payload === 'object'
-          ? ((payload as Record<string, unknown>).image_base64 as string | undefined)
-          : undefined;
+      const obj = payload && typeof payload === 'object' ? (payload as Record<string, unknown>) : null;
+      const b64 = obj
+        ? ((obj.image_base64 || obj.base64 || obj.data) as string | undefined)
+        : undefined;
       if (!b64) {
-        setScreenErr(t('unknownError'));
+        setScreenErr(
+          (obj && typeof obj.error === 'string' && obj.error) || t('unknownError')
+        );
         return;
       }
-      const src = b64.startsWith('data:') ? b64 : `data:image/jpeg;base64,${b64}`;
+      const mime = (obj && typeof obj.mime_type === 'string' ? obj.mime_type : 'image/jpeg');
+      const src = b64.startsWith('data:') ? b64 : `data:${mime};base64,${b64}`;
+      const w = obj && typeof obj.width === 'number' ? obj.width : undefined;
+      const h = obj && typeof obj.height === 'number' ? obj.height : undefined;
       setScreenImg(src);
       setScreenMeta({
         ms: res.duration_ms,
         kb: Math.max(1, Math.round((b64.length * 3) / 4 / 1024)),
+        dims: w && h ? `${w}×${h}` : undefined,
       });
     } catch (e) {
       if (reqId === screenReqRef.current) setScreenErr(String(e));
@@ -212,6 +284,38 @@ export const TopologyView: React.FC<TopologyViewProps> = ({
     return Array.isArray(data.results) ? data.results : [];
   };
 
+  const loadProcesses = async (nodeId: string) => {
+    const reqId = ++procReqRef.current;
+    setProcLoading(true);
+    setProcError(null);
+    try {
+      const res = await fetch(`/api/nodes/${encodeURIComponent(nodeId)}/processes`);
+      const data = await res.json();
+      if (reqId !== procReqRef.current) return;
+      if (data && typeof data === 'object' && Array.isArray(data.processes)) {
+        const list = (data.processes as Array<Record<string, unknown>>).map((p) => ({
+          pid: Number(p.pid ?? 0),
+          name: String(p.name ?? ''),
+          cpu_pct: Number(p.cpu_pct ?? 0),
+          mem_mb: Number(p.mem_mb ?? 0),
+          status: p.status ? String(p.status) : undefined,
+        }));
+        setAllProcesses(list);
+        setProcTotal(typeof data.total === 'number' ? data.total : list.length);
+        setProcCpuUnit(data.cpu_unit === 'sec' ? 'sec' : 'pct');
+        if (data.error) setProcError(String(data.error));
+      } else {
+        setAllProcesses([]);
+        setProcTotal(0);
+        if (data?.error) setProcError(String(data.error));
+      }
+    } catch (e) {
+      if (reqId === procReqRef.current) setProcError(String(e));
+    } finally {
+      if (reqId === procReqRef.current) setProcLoading(false);
+    }
+  };
+
   const loadWindows = async (nodeId: string) => {
     const reqId = ++winReqRef.current;
     setWinLoading(true);
@@ -222,16 +326,8 @@ export const TopologyView: React.FC<TopologyViewProps> = ({
       if (!res.ok) {
         setWinError(res.error || t('failedListWindows'));
         setWindows([]);
-      } else if (Array.isArray(res.result)) {
-        setWindows(res.result as WindowEntry[]);
-      } else if (
-        res.result &&
-        typeof res.result === 'object' &&
-        Array.isArray((res.result as { windows?: unknown }).windows)
-      ) {
-        setWindows((res.result as { windows: WindowEntry[] }).windows);
       } else {
-        setWindows([]);
+        setWindows(normalizeWindows(res.result));
       }
     } catch (e) {
       if (reqId === winReqRef.current) setWinError(String(e));
@@ -265,6 +361,7 @@ export const TopologyView: React.FC<TopologyViewProps> = ({
 
   useEffect(() => {
     setConfirmKillPid(null);
+    if (subTab === 'telemetry') loadProcesses(activeNode);
     if (subTab === 'windows') loadWindows(activeNode);
     if (subTab === 'docker') loadDocker(activeNode);
   }, [activeNode, subTab]);
@@ -310,6 +407,7 @@ export const TopologyView: React.FC<TopologyViewProps> = ({
     } finally {
       setConfirmKillPid(null);
       void loadFleet();
+      void loadProcesses(activeNode);
     }
   };
 
@@ -366,6 +464,35 @@ export const TopologyView: React.FC<TopologyViewProps> = ({
         String(w.pid || '').includes(q)
     );
   }, [windows, winFilter]);
+
+  const effectiveProcesses = allProcesses.length > 0 ? allProcesses : (activeSys?.top_processes ?? []);
+  const effectiveProcTotal = procTotal > 0 ? procTotal : (activeSys?.total_processes ?? effectiveProcesses.length);
+
+  const toggleProcSort = (key: 'mem' | 'cpu' | 'pid' | 'name') => {
+    if (procSortKey === key) {
+      setProcSortDesc((d) => !d);
+    } else {
+      setProcSortKey(key);
+      setProcSortDesc(key !== 'name' && key !== 'pid');
+    }
+  };
+
+  const filteredProcesses = useMemo(() => {
+    const q = procFilter.trim().toLowerCase();
+    const list = q
+      ? effectiveProcesses.filter(
+          (p) => p.name.toLowerCase().includes(q) || String(p.pid).includes(q)
+        )
+      : [...effectiveProcesses];
+    const dir = procSortDesc ? -1 : 1;
+    list.sort((a, b) => {
+      if (procSortKey === 'name') return a.name.localeCompare(b.name) * dir;
+      if (procSortKey === 'pid') return (a.pid - b.pid) * dir;
+      if (procSortKey === 'cpu') return (a.cpu_pct - b.cpu_pct) * dir;
+      return (a.mem_mb - b.mem_mb) * dir;
+    });
+    return list;
+  }, [effectiveProcesses, procFilter, procSortKey, procSortDesc]);
 
   const trustedSet = useMemo(() => new Set(trustedNodes), [trustedNodes]);
   const activeNodeObj = useMemo(() => nodes.find((n) => n.id === activeNode), [nodes, activeNode]);
@@ -647,57 +774,100 @@ export const TopologyView: React.FC<TopologyViewProps> = ({
                   </div>
                 )}
 
-                {activeSys.top_processes && activeSys.top_processes.length > 0 && (
-                  <div className="proc-table-wrap">
-                    <h4>{t('topProcessesTitle', { node: activeNode })}</h4>
-                    <table className="data-table">
-                      <thead>
-                        <tr>
-                          <th>{t('thPid')}</th>
-                          <th>{t('thName')}</th>
-                          <th>{t('thCpu')}</th>
-                          <th>{t('thMem')}</th>
-                          <th>{t('thAction')}</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {activeSys.top_processes.map((p) => (
-                          <tr key={p.pid}>
-                            <td>{p.pid}</td>
-                            <td>{p.name}</td>
-                            <td>{p.cpu_pct.toFixed(1)}%</td>
-                            <td>{p.mem_mb} MB</td>
-                            <td>
-                              {confirmKillPid === p.pid ? (
-                                <span className="toolbar-left">
+                <div className="proc-table-wrap">
+                  <div className="proc-header-row">
+                    <h4>
+                      {t('allProcessesTitle', {
+                        node: activeNode,
+                        shown: filteredProcesses.length,
+                        total: effectiveProcTotal,
+                      })}
+                    </h4>
+                    <div className="action-row" style={{ flex: '1 1 280px', maxWidth: 460 }}>
+                      <input
+                        className="text-input"
+                        placeholder={t('procFilterPlaceholder')}
+                        value={procFilter}
+                        onChange={(e) => setProcFilter(e.target.value)}
+                      />
+                      <button
+                        className="btn"
+                        onClick={() => loadProcesses(activeNode)}
+                        disabled={procLoading}
+                      >
+                        {procLoading ? t('loading') : t('refreshProcesses')}
+                      </button>
+                    </div>
+                  </div>
+                  {procError && <div className="alert-error">{procError}</div>}
+                  {procLoading && filteredProcesses.length === 0 ? (
+                    <div className="empty-box">{t('loadingProcesses')}</div>
+                  ) : filteredProcesses.length === 0 ? (
+                    <div className="empty-box">{t('noMatchingProcesses')}</div>
+                  ) : (
+                    <div className="proc-scroll-wrap">
+                      <table className="data-table">
+                        <thead>
+                          <tr>
+                            <th className="th-sortable" onClick={() => toggleProcSort('pid')}>
+                              {t('thPid')}{procSortKey === 'pid' ? (procSortDesc ? ' ▼' : ' ▲') : ''}
+                            </th>
+                            <th className="th-sortable" onClick={() => toggleProcSort('name')}>
+                              {t('thName')}{procSortKey === 'name' ? (procSortDesc ? ' ▼' : ' ▲') : ''}
+                            </th>
+                            <th className="th-sortable" onClick={() => toggleProcSort('cpu')}>
+                              {procCpuUnit === 'sec' ? t('thCpuSec') : t('thCpu')}
+                              {procSortKey === 'cpu' ? (procSortDesc ? ' ▼' : ' ▲') : ''}
+                            </th>
+                            <th className="th-sortable" onClick={() => toggleProcSort('mem')}>
+                              {t('thMem')}{procSortKey === 'mem' ? (procSortDesc ? ' ▼' : ' ▲') : ''}
+                            </th>
+                            <th>{t('thAction')}</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {filteredProcesses.map((p) => (
+                            <tr key={p.pid}>
+                              <td className="tabular">{p.pid}</td>
+                              <td>{p.name}</td>
+                              <td className="tabular">
+                                {procCpuUnit === 'sec'
+                                  ? `${p.cpu_pct.toFixed(1)}s`
+                                  : `${p.cpu_pct.toFixed(1)}%`}
+                              </td>
+                              <td className="tabular">{p.mem_mb} MB</td>
+                              <td>
+                                {confirmKillPid === p.pid ? (
+                                  <span className="toolbar-left">
+                                    <button
+                                      className="btn-xs btn-danger"
+                                      onClick={() => handleKillProcess(p.pid)}
+                                    >
+                                      {t('confirmKill')}
+                                    </button>
+                                    <button
+                                      className="btn-xs"
+                                      onClick={() => setConfirmKillPid(null)}
+                                    >
+                                      {t('cancelBtn')}
+                                    </button>
+                                  </span>
+                                ) : (
                                   <button
                                     className="btn-xs btn-danger"
-                                    onClick={() => handleKillProcess(p.pid)}
+                                    onClick={() => setConfirmKillPid(p.pid)}
                                   >
-                                    {t('confirmKill')}
+                                    {t('killBtn')}
                                   </button>
-                                  <button
-                                    className="btn-xs"
-                                    onClick={() => setConfirmKillPid(null)}
-                                  >
-                                    {t('cancelBtn')}
-                                  </button>
-                                </span>
-                              ) : (
-                                <button
-                                  className="btn-xs btn-danger"
-                                  onClick={() => setConfirmKillPid(p.pid)}
-                                >
-                                  {t('killBtn')}
-                                </button>
-                              )}
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                )}
+                                )}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </div>
               </>
             ) : (
               <div className="empty-box">{t('loadingTelemetry', { node: activeNode })}</div>
@@ -744,7 +914,7 @@ export const TopologyView: React.FC<TopologyViewProps> = ({
               </div>
               {screenMeta && (
                 <span className="stat-pill tabular">
-                  {t('screenMeta', { ms: screenMeta.ms, size: `${screenMeta.kb} KB` })}
+                  {t('screenMeta', { ms: screenMeta.ms, size: screenMeta.dims ? `${screenMeta.dims} · ${screenMeta.kb} KB` : `${screenMeta.kb} KB` })}
                 </span>
               )}
             </div>

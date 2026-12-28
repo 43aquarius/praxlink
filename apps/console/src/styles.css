@@ -994,3 +994,31 @@ button:active:not(:disabled) {
     grid-template-columns: 1fr;
   }
 }
+
+.proc-table-wrap { display: flex; flex-direction: column; gap: 10px; }
+.proc-header-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.proc-header-row h4 { margin: 0; }
+.proc-scroll-wrap {
+  max-height: 460px;
+  overflow-y: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+.proc-scroll-wrap .data-table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: var(--surface-elev, #0d1424);
+}
+.th-sortable {
+  cursor: pointer;
+  user-select: none;
+  white-space: nowrap;
+}
+.th-sortable:hover { color: var(--text); }

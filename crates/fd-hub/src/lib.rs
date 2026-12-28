@@ -290,6 +290,7 @@ pub fn build_router(state: HubState) -> Router {
         .route("/api/nodes", get(handle_list_nodes))
         .route("/api/nodes/broadcast", post(handle_broadcast_invoke))
         .route("/api/nodes/{id}/invoke", post(handle_node_invoke))
+        .route("/api/nodes/{id}/processes", get(handle_node_processes))
         .route("/api/fleet/sysinfo", get(handle_fleet_sys_info))
         .route("/api/sysinfo", get(handle_sys_info))
         .route("/api/git/diff", get(handle_git_diff))
@@ -453,7 +454,7 @@ async fn handle_sys_info(
     Query(q): Query<SysInfoQuery>,
 ) -> Json<Value> {
     let node_id = q.node.as_deref().unwrap_or("local");
-    let top = q.top_processes.unwrap_or(5).clamp(1, 20);
+    let top = q.top_processes.unwrap_or(5).min(2000);
     Json(fetch_node_sys_info(&state, node_id, top).await)
 }
 
@@ -461,7 +462,7 @@ async fn handle_fleet_sys_info(
     State(state): State<HubState>,
     Query(q): Query<SysInfoQuery>,
 ) -> Json<Value> {
-    let top = q.top_processes.unwrap_or(5).clamp(1, 20);
+    let top = q.top_processes.unwrap_or(5).min(2000);
     let nodes_val = state.nodes.list_nodes().await;
     let node_ids: Vec<String> = nodes_val
         .as_array()
@@ -537,6 +538,7 @@ struct ConsoleBroadcastPayload {
 
 const CONSOLE_ALLOWED_TOOLS: &[&str] = &[
     "ops_sys_info",
+    "desktop_screenshot",
     "ops_docker_ps",
     "ops_docker_logs",
     "ops_docker_action",
@@ -587,6 +589,7 @@ async fn execute_console_tool_on_node(
         risk: format!("{:?}", risk),
     });
 
+    let vis_args = if tool == "desktop_screenshot" { Some(args.clone()) } else { None };
     let exec_res: anyhow::Result<String> = if node_id != "local" {
         state
             .nodes
@@ -599,6 +602,7 @@ async fn execute_console_tool_on_node(
             "ops_docker_ps" => fd_tools_ops::exec_ops_docker_ps(&args).await,
             "ops_docker_logs" => fd_tools_ops::exec_ops_docker_logs(&args).await,
             "ops_docker_action" => fd_tools_ops::exec_ops_docker_action(&args).await,
+            "desktop_screenshot" => fd_tools_desktop::exec_desktop_tool("desktop_screenshot", &args).await,
             "pc_window_list" => fd_tools_ops::exec_pc_window_list().await,
             "pc_notify" => fd_tools_ops::exec_pc_notify(&args).await,
             "pc_open" => fd_tools_ops::exec_pc_open(&args).await,
@@ -629,6 +633,59 @@ async fn execute_console_tool_on_node(
 
     match exec_res {
         Ok(raw) => {
+            if tool == "desktop_screenshot" {
+                let a = vis_args.as_ref();
+                let max_edge = a
+                    .and_then(|v| v.get("max_edge"))
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(480) as u32;
+                let jpeg_quality = a
+                    .and_then(|v| v.get("jpeg_quality"))
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(55) as u8;
+                let crop = a.and_then(|v| fd_core::vision::parse_crop_arg(v.get("crop")));
+                let grid = a
+                    .and_then(|v| v.get("grid"))
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                let gate_key = format!("console:{}:desktop_screenshot", node_id);
+                let vis_opts = fd_core::vision::VisionOptions {
+                    max_edge,
+                    quality: jpeg_quality,
+                    crop,
+                    grid,
+                    include_base64: true,
+                };
+                if let Some(vis) = fd_core::vision::extract_and_compress_mcp_image_with_options(
+                    &raw,
+                    &state.vision_gate,
+                    &gate_key,
+                    node_id,
+                    vis_opts,
+                ) {
+                    let _ = state.event_tx.send(ConsoleEvent::ToolFinished {
+                        event_id,
+                        session_id: "console".to_string(),
+                        tool: tool.to_string(),
+                        ok: true,
+                        duration_ms,
+                        summary: format!(
+                            "image/jpeg ({} B b64) on {}",
+                            vis.image_base64.len(),
+                            node_id
+                        ),
+                    });
+                    let parsed = serde_json::from_str::<Value>(&vis.metadata_json)
+                        .unwrap_or_else(|_| json!({ "image_base64": vis.image_base64, "mime_type": vis.mime_type }));
+                    return json!({
+                        "node": node_id,
+                        "ok": true,
+                        "result": parsed,
+                        "duration_ms": duration_ms
+                    });
+                }
+            }
+
             let safe = if should_redact { redact_secrets(&raw) } else { raw };
             let _ = state.event_tx.send(ConsoleEvent::ToolFinished {
                 event_id,
@@ -663,6 +720,183 @@ async fn execute_console_tool_on_node(
                 "duration_ms": duration_ms
             })
         }
+    }
+}
+
+fn parse_ps_lines(raw: &str, is_android: bool) -> Vec<Value> {
+    let mut procs: Vec<(u32, String, f64, f64)> = Vec::new();
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let cols: Vec<&str> = trimmed.split_whitespace().collect();
+        if cols.len() < 4 {
+            continue;
+        }
+        let Ok(pid) = cols[0].parse::<u32>() else {
+            continue;
+        };
+        if is_android {
+            // ps -A -o PID,RSS,%CPU,NAME
+            let rss_kb = cols[1].parse::<f64>().unwrap_or(0.0);
+            let cpu_pct = cols[2].parse::<f64>().unwrap_or(0.0);
+            let name = cols[3..].join(" ");
+            let mem_mb = (rss_kb / 1024.0 * 10.0).round() / 10.0;
+            procs.push((pid, name, (cpu_pct * 10.0).round() / 10.0, mem_mb));
+        } else {
+            // ps -eo pid=,%cpu=,rss=,comm=
+            let cpu_pct = cols[1].parse::<f64>().unwrap_or(0.0);
+            let rss_kb = cols[2].parse::<f64>().unwrap_or(0.0);
+            let name = cols[3..].join(" ");
+            let mem_mb = (rss_kb / 1024.0 * 10.0).round() / 10.0;
+            procs.push((pid, name, (cpu_pct * 10.0).round() / 10.0, mem_mb));
+        }
+    }
+    procs.sort_by(|a, b| {
+        b.3.partial_cmp(&a.3)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| b.2.partial_cmp(&a.2).unwrap_or(std::cmp::Ordering::Equal))
+    });
+    procs
+        .into_iter()
+        .map(|(pid, name, cpu_pct, mem_mb)| {
+            json!({
+                "pid": pid,
+                "name": name,
+                "cpu_pct": cpu_pct,
+                "mem_mb": mem_mb,
+            })
+        })
+        .collect()
+}
+
+fn extract_shell_stdout(v: &Value) -> String {
+    if let Some(s) = v.as_str() {
+        if let Ok(obj) = serde_json::from_str::<Value>(s) {
+            if let Some(out) = obj.get("output").and_then(|x| x.as_str()) {
+                return out
+                    .lines()
+                    .map(|l| l.strip_prefix("[stdout] ").unwrap_or(l))
+                    .filter(|l| !l.starts_with("[stderr] "))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+            }
+        }
+        return s.to_string();
+    }
+    if let Some(out) = v.get("output").and_then(|x| x.as_str()) {
+        return out
+            .lines()
+            .map(|l| l.strip_prefix("[stdout] ").unwrap_or(l))
+            .filter(|l| !l.starts_with("[stderr] "))
+            .collect::<Vec<_>>()
+            .join("\n");
+    }
+    String::new()
+}
+
+async fn handle_node_processes(
+    State(state): State<HubState>,
+    Path(node_id): Path<String>,
+) -> Json<Value> {
+    if node_id == "local" {
+        let data = tokio::task::spawn_blocking(fd_tools_ops::collect_all_processes)
+            .await
+            .unwrap_or_else(|e| json!({ "error": e.to_string(), "total": 0, "processes": [] }));
+        return Json(data);
+    }
+
+    // Determine remote node OS
+    let nodes_val = state.nodes.list_nodes().await;
+    let node_os = nodes_val
+        .as_array()
+        .and_then(|arr| {
+            arr.iter().find(|n| n.get("id").and_then(|v| v.as_str()) == Some(node_id.as_str()))
+        })
+        .and_then(|n| n.get("os").and_then(|v| v.as_str()))
+        .unwrap_or("")
+        .to_ascii_lowercase();
+
+    // 1. Try native ops_sys_info(top_processes=0) for upgraded nodes
+    if let Ok(v) = state
+        .nodes
+        .invoke_remote(&node_id, "console", "ops_sys_info", json!({ "top_processes": 0 }))
+        .await
+    {
+        let parsed = if let Some(s) = v.as_str() {
+            serde_json::from_str::<Value>(s).unwrap_or(Value::Null)
+        } else {
+            v
+        };
+        if let (Some(total), Some(list)) = (
+            parsed.get("total_processes").and_then(|x| x.as_u64()),
+            parsed.get("top_processes").and_then(|x| x.as_array()),
+        ) {
+            if !list.is_empty() || total == 0 {
+                return Json(json!({
+                    "total": total,
+                    "processes": list,
+                }));
+            }
+        }
+    }
+
+    // 2. Backward-compatible fallback for older remote nodes (e.g. v0.1.32)
+    let cmd = if node_os == "windows" {
+        "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; @(Get-Process | Select-Object @{N='pid';E={$_.Id}},@{N='name';E={$_.ProcessName}},@{N='mem_mb';E={[math]::Round($_.WorkingSet64/1MB,1)}},@{N='cpu_pct';E={if($null -ne $_.CPU){[math]::Round($_.CPU,1)}else{0}}}) | ConvertTo-Json -Compress"
+    } else if node_os == "android" {
+        "ps -A -o PID,RSS,%CPU,NAME"
+    } else if node_os == "macos" {
+        "ps -eo pid=,%cpu=,rss=,comm="
+    } else {
+        "ps -eo pid=,%cpu=,rss=,comm= --no-headers"
+    };
+
+    match state
+        .nodes
+        .invoke_remote(
+            &node_id,
+            "console",
+            "shell_exec",
+            json!({ "command": cmd, "timeout_sec": 12 }),
+        )
+        .await
+    {
+        Ok(v) => {
+            let stdout = extract_shell_stdout(&v);
+            if node_os == "windows" {
+                let trimmed = stdout.trim();
+                let mut list: Vec<Value> = match serde_json::from_str::<Value>(trimmed) {
+                    Ok(Value::Array(arr)) => arr,
+                    Ok(obj @ Value::Object(_)) => vec![obj],
+                    _ => Vec::new(),
+                };
+                list.sort_by(|a, b| {
+                    let ma = a.get("mem_mb").and_then(|x| x.as_f64()).unwrap_or(0.0);
+                    let mb = b.get("mem_mb").and_then(|x| x.as_f64()).unwrap_or(0.0);
+                    mb.partial_cmp(&ma).unwrap_or(std::cmp::Ordering::Equal)
+                });
+                let total = list.len();
+                Json(json!({
+                    "total": total,
+                    "processes": list,
+                    "cpu_unit": "sec",
+                }))
+            } else {
+                let list = parse_ps_lines(&stdout, node_os == "android");
+                let total = list.len();
+                Json(json!({
+                    "total": total,
+                    "processes": list,
+                }))
+            }
+        }
+        Err(e) => Json(json!({
+            "error": e.to_string(),
+            "total": 0,
+            "processes": [],
+        })),
     }
 }
 

@@ -328,14 +328,14 @@ pub async fn exec_pc_notify(args: &Value) -> Result<String> {
     }))?)
 }
 
-/// List currently open desktop windows (PID, process name, window title).
+/// List currently open desktop windows (standardized JSON array: pid, process, title).
 pub async fn exec_pc_window_list() -> Result<String> {
     #[cfg(windows)]
     {
-        let ps = "Get-Process | Where-Object { $_.MainWindowTitle -ne '' } | Select-Object Id, ProcessName, MainWindowTitle | ConvertTo-Json -Compress";
+        let ps = "@(Get-Process | Where-Object { $_.MainWindowTitle -ne '' } | Select-Object @{N='pid';E={$_.Id}}, @{N='process';E={$_.ProcessName}}, @{N='title';E={$_.MainWindowTitle}}) | ConvertTo-Json -Compress";
         let out = ps_hidden(ps).output().await?;
         let raw = String::from_utf8_lossy(&out.stdout).trim().to_string();
-        if raw.is_empty() {
+        if raw.is_empty() || raw == "null" {
             return Ok("[]".into());
         }
         return Ok(raw);
@@ -343,19 +343,73 @@ pub async fn exec_pc_window_list() -> Result<String> {
 
     #[cfg(target_os = "macos")]
     {
-        let script = r#"tell application "System Events" to get {name, title of windows} of (processes where background only is false)"#;
+        let script = r#"tell application "System Events"
+            set outList to {}
+            repeat with p in (processes where background only is false)
+                set pName to name of p
+                set pId to unix id of p
+                try
+                    repeat with w in windows of p
+                        set end of outList to (pId as text) & "	" & pName & "	" & (name of w)
+                    end repeat
+                end try
+            end repeat
+            set AppleScript's text item delimiters to linefeed
+            return outList as text
+        end tell"#;
         let out = Command::new("osascript").args(["-e", script]).output().await?;
-        return Ok(String::from_utf8_lossy(&out.stdout).trim().to_string());
+        let text = String::from_utf8_lossy(&out.stdout);
+        let items: Vec<Value> = text
+            .lines()
+            .filter_map(|line| {
+                let mut parts = line.splitn(3, '	');
+                let pid = parts.next()?.trim().parse::<u32>().ok()?;
+                let process = parts.next()?.trim().to_string();
+                let title = parts.next().unwrap_or("").trim().to_string();
+                Some(json!({ "pid": pid, "process": process, "title": title }))
+            })
+            .collect();
+        return Ok(serde_json::to_string(&items)?);
     }
 
     #[cfg(target_os = "linux")]
     {
         if let Ok(out) = Command::new("wmctrl").args(["-lp"]).output().await {
             if out.status.success() {
-                return Ok(String::from_utf8_lossy(&out.stdout).to_string());
+                let text = String::from_utf8_lossy(&out.stdout);
+                let items: Vec<Value> = text
+                    .lines()
+                    .filter_map(|line| {
+                        // Format: <win_id> <desktop> <pid> <host> <title...>
+                        let mut parts = line.split_whitespace();
+                        let win_id = parts.next()?;
+                        let _desktop = parts.next()?;
+                        let pid = parts.next()?.parse::<u32>().unwrap_or(0);
+                        let host = parts.next()?;
+                        let title = line
+                            .splitn(2, host)
+                            .nth(1)
+                            .map(|s| s.trim().to_string())
+                            .unwrap_or_default();
+                        let process = if pid > 0 {
+                            std::fs::read_to_string(format!("/proc/{}/comm", pid))
+                                .map(|s| s.trim().to_string())
+                                .unwrap_or_default()
+                        } else {
+                            String::new()
+                        };
+                        Some(json!({
+                            "window_id": win_id,
+                            "pid": pid,
+                            "process": process,
+                            "title": title,
+                        }))
+                    })
+                    .collect();
+                return Ok(serde_json::to_string(&items)?);
             }
         }
-        bail!("Unable to list Linux windows (install wmctrl in a GUI session)")
+        bail!("No GUI desktop session detected (install wmctrl in an X11 session to list Linux windows)")
     }
 }
 

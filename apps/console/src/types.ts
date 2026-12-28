@@ -31,6 +31,14 @@ export interface NodeInfo {
   status: string;
 }
 
+export interface ProcessEntry {
+  pid: number;
+  name: string;
+  cpu_pct: number;
+  mem_mb: number;
+  status?: string;
+}
+
 export interface SysInfo {
   hostname: string;
   os_name: string;
@@ -58,12 +66,8 @@ export interface SysInfo {
     available_gb: number;
     usage_pct: number;
   }>;
-  top_processes: Array<{
-    pid: number;
-    name: string;
-    cpu_pct: number;
-    mem_mb: number;
-  }>;
+  total_processes?: number;
+  top_processes: ProcessEntry[];
   error?: string;
 }
 

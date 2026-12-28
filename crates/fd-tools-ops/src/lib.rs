@@ -11,15 +11,32 @@ use bollard::{
 };
 use futures_util::StreamExt;
 use serde_json::{json, Value};
-use sysinfo::{Disks, System};
+use std::sync::{Mutex, OnceLock};
+use sysinfo::{Disks, ProcessesToUpdate, System};
 
-/// Collect host CPU, memory, disk, uptime, and top process metrics.
+static SHARED_SYS: OnceLock<Mutex<System>> = OnceLock::new();
+
+fn with_refreshed_sys<T>(f: impl FnOnce(&System) -> T) -> T {
+    let lock = SHARED_SYS.get_or_init(|| {
+        let mut s = System::new_all();
+        s.refresh_all();
+        Mutex::new(s)
+    });
+    let mut sys = lock.lock().unwrap_or_else(|e| e.into_inner());
+    sys.refresh_cpu_usage();
+    sys.refresh_memory();
+    sys.refresh_processes(ProcessesToUpdate::All, true);
+    f(&sys)
+}
+
+/// Collect host CPU, memory, disk, uptime, and process metrics.
+/// Pass `top_processes: 0` to return all processes (up to 2000).
 pub async fn exec_ops_sys_info(args: &Value) -> Result<String> {
     let top_n = args
         .get("top_processes")
         .and_then(|v| v.as_u64())
         .unwrap_or(5)
-        .min(20) as usize;
+        .min(2000) as usize;
 
     let report = tokio::task::spawn_blocking(move || collect_sys_info(top_n))
         .await
@@ -28,9 +45,53 @@ pub async fn exec_ops_sys_info(args: &Value) -> Result<String> {
     Ok(serde_json::to_string_pretty(&report)?)
 }
 
+/// Collect the complete process list on this host (sorted by memory desc, then CPU desc).
+pub fn collect_all_processes() -> Value {
+    with_refreshed_sys(|sys| {
+        let mut procs: Vec<(u32, String, f32, f64, String)> = sys
+            .processes()
+            .iter()
+            .map(|(pid, p)| {
+                let mem_mb = (p.memory() as f64 / (1024.0 * 1024.0) * 10.0).round() / 10.0;
+                (
+                    pid.as_u32(),
+                    p.name().to_string_lossy().into_owned(),
+                    p.cpu_usage(),
+                    mem_mb,
+                    format!("{:?}", p.status()),
+                )
+            })
+            .collect();
+        procs.sort_by(|a, b| {
+            b.3.partial_cmp(&a.3)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| b.2.partial_cmp(&a.2).unwrap_or(std::cmp::Ordering::Equal))
+        });
+        let total = procs.len();
+        let list: Vec<Value> = procs
+            .into_iter()
+            .map(|(pid, name, cpu, mem_mb, status)| {
+                json!({
+                    "pid": pid,
+                    "name": name,
+                    "cpu_pct": (cpu * 10.0).round() / 10.0,
+                    "mem_mb": mem_mb,
+                    "status": status,
+                })
+            })
+            .collect();
+        json!({
+            "total": total,
+            "processes": list,
+        })
+    })
+}
+
 pub fn collect_sys_info(top_n: usize) -> Value {
-    let mut sys = System::new_all();
-    sys.refresh_all();
+    with_refreshed_sys(|sys| collect_sys_info_inner(sys, top_n))
+}
+
+fn collect_sys_info_inner(sys: &System, top_n: usize) -> Value {
 
     let total_mem_mb = sys.total_memory() / (1024 * 1024);
     let used_mem_mb = sys.used_memory() / (1024 * 1024);
@@ -83,9 +144,11 @@ pub fn collect_sys_info(top_n: usize) -> Value {
         b.3.cmp(&a.3)
             .then_with(|| b.2.partial_cmp(&a.2).unwrap_or(std::cmp::Ordering::Equal))
     });
+    let total_processes = procs.len();
+    let limit = if top_n == 0 { total_processes.min(2000) } else { top_n };
     let top_procs: Vec<Value> = procs
         .into_iter()
-        .take(top_n)
+        .take(limit)
         .map(|(pid, name, cpu, mem_mb)| {
             json!({
                 "pid": pid,
@@ -121,6 +184,7 @@ pub fn collect_sys_info(top_n: usize) -> Value {
             "swap_used_mb": sys.used_swap() / (1024 * 1024),
         },
         "disks": disk_list,
+        "total_processes": total_processes,
         "top_processes": top_procs,
     })
 }

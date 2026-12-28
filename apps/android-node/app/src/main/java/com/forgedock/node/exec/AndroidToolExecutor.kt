@@ -358,7 +358,8 @@ class AndroidToolExecutor(private val context: Context) {
 
     fun execute(tool: String, args: JSONObject): String {
         return when (tool) {
-            "ops_sys_info" -> execSysInfo()
+            "ops_sys_info" -> execSysInfo(args)
+            "pc_window_list" -> execWindowList()
             "desktop_screenshot", "pc_screenshot" -> execScreenshot(args).toString()
             "desktop_snapshot" -> execSnapshot(args)
             "desktop_find" -> execFind(args)
@@ -408,7 +409,7 @@ class AndroidToolExecutor(private val context: Context) {
         return Math.round(raw.toDouble()) / 10.0
     }
 
-    private fun execSysInfo(): String {
+    private fun execSysInfo(args: JSONObject = JSONObject()): String {
         val am = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
         val mi = ActivityManager.MemoryInfo().also { am.getMemoryInfo(it) }
         val totalMb = mi.totalMem / (1024 * 1024)
@@ -480,8 +481,86 @@ class AndroidToolExecutor(private val context: Context) {
                 put("available_gb", Math.round(availGb * 10.0) / 10.0)
                 put("usage_pct", if (totalGb > 0) Math.round(((totalGb - availGb) / totalGb) * 1000.0) / 10.0 else 0.0)
             }))
-            put("top_processes", JSONArray())
+            val topReq = args.optInt("top_processes", 5).coerceIn(0, 2000)
+            val (totalProcs, procArr) = collectAndroidProcesses(topReq)
+            put("total_processes", totalProcs)
+            put("top_processes", procArr)
         }.toString()
+    }
+
+    private fun collectAndroidProcesses(limit: Int): Pair<Int, JSONArray> {
+        val out = JSONArray()
+        val sz = shizuku() ?: return 0 to out
+        val raw = runCatching { sz.execShell("ps -A -o PID,RSS,%CPU,NAME", 5) }.getOrNull().orEmpty()
+        if (raw.isBlank()) return 0 to out
+        val list = mutableListOf<Triple<Int, Double, JSONObject>>()
+        for (line in raw.lineSequence()) {
+            val cols = line.trim().split(Regex("\\s+"))
+            if (cols.size < 4) continue
+            val pid = cols[0].toIntOrNull() ?: continue
+            val rssKb = cols[1].toDoubleOrNull() ?: 0.0
+            val cpuPct = cols[2].toDoubleOrNull() ?: 0.0
+            val name = cols.subList(3, cols.size).joinToString(" ")
+            val memMb = Math.round((rssKb / 1024.0) * 10.0) / 10.0
+            val obj = JSONObject().apply {
+                put("pid", pid)
+                put("name", name)
+                put("cpu_pct", Math.round(cpuPct * 10.0) / 10.0)
+                put("mem_mb", memMb)
+            }
+            list.add(Triple(pid, memMb, obj))
+        }
+        list.sortByDescending { it.second }
+        val takeN = if (limit == 0) list.size.coerceAtMost(2000) else limit.coerceAtMost(list.size)
+        for (i in 0 until takeN) {
+            out.put(list[i].third)
+        }
+        return list.size to out
+    }
+
+    private fun execWindowList(): String {
+        val arr = JSONArray()
+        val seen = HashSet<String>()
+        // 1. Prefer live Accessibility windows if connected
+        ForgeDockAccessibilityService.instance?.let { svc ->
+            runCatching {
+                for (w in svc.windows) {
+                    val root = w.root ?: continue
+                    val pkg = root.packageName?.toString().orEmpty()
+                    val title = w.title?.toString().orEmpty().ifBlank { pkg }
+                    if (pkg.isBlank() && title.isBlank()) continue
+                    val key = "${w.id}:$pkg:$title"
+                    if (seen.add(key)) {
+                        arr.put(JSONObject().apply {
+                            put("window_id", w.id.toString())
+                            put("pid", 0)
+                            put("process", pkg)
+                            put("title", title)
+                        })
+                    }
+                }
+            }
+        }
+        if (arr.length() > 0) return arr.toString()
+
+        // 2. Fallback to Shizuku dumpsys window visible-apps
+        shizuku()?.let { sz ->
+            val raw = runCatching { sz.execShell("dumpsys window visible-apps", 5) }.getOrNull().orEmpty()
+            val regex = Regex("""u0\s+([a-zA-Z0-9._]+)/([a-zA-Z0-9._$]+)""")
+            for (m in regex.findAll(raw)) {
+                val pkg = m.groupValues[1]
+                val act = m.groupValues[2]
+                val key = "$pkg/$act"
+                if (seen.add(key)) {
+                    arr.put(JSONObject().apply {
+                        put("pid", 0)
+                        put("process", pkg)
+                        put("title", act)
+                    })
+                }
+            }
+        }
+        return arr.toString()
     }
 
     private fun saveScreenshotIfRequested(jpegBytes: ByteArray, outputPath: String, out: JSONObject) {
