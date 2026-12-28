@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ApprovalPolicyView } from './components/ApprovalPolicyView';
 import { DiffViewer } from './components/DiffViewer';
 import { TopologyView } from './components/TopologyView';
@@ -26,6 +26,11 @@ export const App: React.FC = () => {
   const [emergencyStopped, setEmergencyStopped] = useState<boolean>(false);
   const [emergencyReason, setEmergencyReason] = useState<string>('');
   const [addonSignal, setAddonSignal] = useState<number>(0);
+  const eventSeqRef = useRef<number>(0);
+  const jobsTimerRef = useRef<number | null>(null);
+  const nodesTimerRef = useRef<number | null>(null);
+  const pendingTimerRef = useRef<number | null>(null);
+  const hasConnectedOnceRef = useRef<boolean>(false);
 
   const refreshNodes = async () => {
     try {
@@ -68,31 +73,68 @@ export const App: React.FC = () => {
     }
   };
 
+  const scheduleJobsRefresh = useCallback(() => {
+    if (jobsTimerRef.current !== null) return;
+    jobsTimerRef.current = window.setTimeout(() => {
+      jobsTimerRef.current = null;
+      void refreshJobs();
+    }, 350);
+  }, []);
+
+  const scheduleNodesRefresh = useCallback(() => {
+    if (nodesTimerRef.current !== null) return;
+    nodesTimerRef.current = window.setTimeout(() => {
+      nodesTimerRef.current = null;
+      void refreshNodes();
+    }, 350);
+  }, []);
+
+  const schedulePendingRefresh = useCallback(() => {
+    if (pendingTimerRef.current !== null) return;
+    pendingTimerRef.current = window.setTimeout(() => {
+      pendingTimerRef.current = null;
+      void refreshPending();
+    }, 200);
+  }, []);
+
   useEffect(() => {
-    refreshHealth();
-    refreshNodes();
-    refreshPending();
-    refreshJobs();
+    void refreshHealth();
+    void refreshNodes();
+    void refreshPending();
+    void refreshJobs();
 
     const es = new EventSource('/api/events');
-    es.onopen = () => setConnected(true);
+    es.onopen = () => {
+      setConnected(true);
+      if (hasConnectedOnceRef.current) {
+        void refreshHealth();
+        void refreshNodes();
+        void refreshPending();
+        void refreshJobs();
+      }
+      hasConnectedOnceRef.current = true;
+    };
     es.onerror = () => setConnected(false);
     es.addEventListener('console', (e: MessageEvent) => {
       try {
         const d: ConsoleEvent = JSON.parse(e.data);
         d.ts = new Date().toLocaleTimeString();
+        d._seq = ++eventSeqRef.current;
         setEvents((prev) => [d, ...prev].slice(0, 300));
         if (d.type === 'approval_requested') {
-          refreshPending();
+          schedulePendingRefresh();
         }
         if (d.type === 'job_log' || d.type === 'tool_finished') {
-          refreshJobs();
+          scheduleJobsRefresh();
+        }
+        if (d.type === 'node_connected' || d.type === 'node_disconnected') {
+          scheduleNodesRefresh();
         }
         if (d.type === 'emergency_stop') {
           setEmergencyStopped(Boolean(d.active));
           setEmergencyReason(d.reason || '');
-          refreshJobs();
-          refreshPending();
+          scheduleJobsRefresh();
+          schedulePendingRefresh();
         }
         if (d.type === 'addon_status') {
           setAddonSignal((n) => n + 1);
@@ -102,8 +144,13 @@ export const App: React.FC = () => {
       }
     });
 
-    return () => es.close();
-  }, []);
+    return () => {
+      es.close();
+      if (jobsTimerRef.current !== null) window.clearTimeout(jobsTimerRef.current);
+      if (nodesTimerRef.current !== null) window.clearTimeout(nodesTimerRef.current);
+      if (pendingTimerRef.current !== null) window.clearTimeout(pendingTimerRef.current);
+    };
+  }, [scheduleJobsRefresh, scheduleNodesRefresh, schedulePendingRefresh]);
 
   useEffect(() => {
     const base = t('pageTitle');
@@ -111,12 +158,17 @@ export const App: React.FC = () => {
   }, [pending.length, t]);
 
   const handleDecide = async (id: string, decision: ApprovalDecision) => {
-    await fetch(`/api/approvals/${id}/decide`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ decision }),
-    });
-    await refreshPending();
+    try {
+      await fetch(`/api/approvals/${encodeURIComponent(id)}/decide`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ decision }),
+      });
+    } catch {
+      // ignore transient network error
+    } finally {
+      await refreshPending();
+    }
   };
 
   const handleDecideAll = async (decision: 'approved_once' | 'rejected') => {
@@ -153,28 +205,41 @@ export const App: React.FC = () => {
   };
 
   const handleKillJob = async (jobId: string) => {
-    await fetch(`/api/jobs/${jobId}/kill`, { method: 'POST' });
-    await refreshJobs();
+    try {
+      await fetch(`/api/jobs/${encodeURIComponent(jobId)}/kill`, { method: 'POST' });
+    } catch {
+      // ignore
+    } finally {
+      await refreshJobs();
+    }
   };
 
   const handleEmergencyStop = async (reason = t('estopReasonBtn')) => {
-    const res = await fetch('/api/emergency-stop', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ reason }),
-    }).then((r) => r.json());
-    if (res?.active) {
-      setEmergencyStopped(true);
-      setEmergencyReason(res.reason || reason);
-      refreshJobs();
-      refreshPending();
+    try {
+      const res = await fetch('/api/emergency-stop', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ reason }),
+      }).then((r) => r.json());
+      if (res?.active) {
+        setEmergencyStopped(true);
+        setEmergencyReason(res.reason || reason);
+        void refreshJobs();
+        void refreshPending();
+      }
+    } catch {
+      // ignore
     }
   };
 
   const handleResumeHub = async () => {
-    await fetch('/api/emergency-stop/reset', { method: 'POST' });
-    setEmergencyStopped(false);
-    setEmergencyReason('');
+    try {
+      await fetch('/api/emergency-stop/reset', { method: 'POST' });
+      setEmergencyStopped(false);
+      setEmergencyReason('');
+    } catch {
+      // ignore
+    }
   };
 
   useEffect(() => {
@@ -230,7 +295,7 @@ export const App: React.FC = () => {
     };
   }, [events]);
 
-  const runningJobs = jobs.filter((j) => j.status === 'running');
+  const runningJobs = useMemo(() => jobs.filter((j) => j.status === 'running'), [jobs]);
   const pendingMap = useMemo(() => {
     const m = new Map<string, PendingApproval>();
     for (const p of pending) m.set(p.approval_id, p);
@@ -418,7 +483,7 @@ export const App: React.FC = () => {
                     livePending?.is_sensitive_guard ||
                     (ev.args_summary || '').startsWith('[SENSITIVE GUARD:');
                   return (
-                    <div key={idx} className={`event-row event-${ev.type}`}>
+                    <div key={ev._seq ?? idx} className={`event-row event-${ev.type}`}>
                       <div className="event-meta">
                         <span className="event-time">{ev.ts}</span>
                         <span className="event-type">{ev.type.toUpperCase()}</span>

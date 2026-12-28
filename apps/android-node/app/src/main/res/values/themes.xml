@@ -4,8 +4,17 @@
         <item name="colorOnPrimary">#07101D</item>
         <item name="colorSecondary">#34D399</item>
         <item name="colorSurface">#0F172A</item>
-        <item name="android:windowBackground">#070B14</item>
-        <item name="android:statusBarColor">#070B14</item>
-        <item name="android:navigationBarColor">#070B14</item>
+        <item name="android:windowBackground">#060A13</item>
+        <item name="android:statusBarColor">#060A13</item>
+        <item name="android:navigationBarColor">#060A13</item>
+        <item name="alertDialogTheme">@style/ThemeOverlay.PraxLink.Dialog</item>
+    </style>
+
+    <style name="ThemeOverlay.PraxLink.Dialog" parent="ThemeOverlay.Material3.MaterialAlertDialog">
+        <item name="colorSurface">#0F172A</item>
+        <item name="colorSurfaceContainerHigh">#131E34</item>
+        <item name="colorOnSurface">#F8FAFC</item>
+        <item name="colorOnSurfaceVariant">#94A3B8</item>
+        <item name="colorPrimary">#38BDF8</item>
     </style>
 </resources>

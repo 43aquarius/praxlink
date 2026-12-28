@@ -21,6 +21,7 @@ export interface ConsoleEvent {
   seq?: number;
   stream?: string;
   text?: string;
+  _seq?: number;
 }
 
 export interface NodeInfo {

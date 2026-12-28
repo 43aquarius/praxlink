@@ -186,14 +186,34 @@ class MeshClientService : Service() {
             }
         }
 
+        private val logLock = Any()
+        private val logRing = ArrayDeque<String>(128)
+        private val logTimeFmt = object : ThreadLocal<SimpleDateFormat>() {
+            override fun initialValue(): SimpleDateFormat = SimpleDateFormat("HH:mm:ss", Locale.US)
+        }
+
         fun clearLogs() {
-            _logs.value = ""
+            synchronized(logLock) {
+                logRing.clear()
+                _logs.value = ""
+            }
         }
 
         fun appendLog(msg: String) {
-            val ts = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
-            val next = "[$ts] $msg\n" + _logs.value
-            _logs.value = next.take(4000)
+            val ts = logTimeFmt.get()?.format(Date()) ?: "--:--:--"
+            val entry = "[$ts] $msg"
+            synchronized(logLock) {
+                logRing.addFirst(entry)
+                while (logRing.size > 120) {
+                    logRing.removeLast()
+                }
+                val sb = StringBuilder(minOf(4096, logRing.size * 48))
+                for (line in logRing) {
+                    if (sb.length + line.length + 1 > 4000) break
+                    sb.append(line).append('\n')
+                }
+                _logs.value = sb.toString()
+            }
         }
 
         fun setAccessibilityEnabled(context: Context, enable: Boolean): Boolean {

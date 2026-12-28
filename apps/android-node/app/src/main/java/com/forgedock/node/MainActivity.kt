@@ -26,7 +26,9 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.app.AppCompatDelegate
 import androidx.core.content.ContextCompat
 import androidx.core.os.LocaleListCompat
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import com.forgedock.node.a11y.ForgeDockAccessibilityService
 import com.forgedock.node.exec.AndroidToolExecutor
 import com.forgedock.node.local.AddonKind
@@ -156,6 +158,11 @@ class MainActivity : AppCompatActivity() {
             if (MeshClientService.running.value) {
                 startService(Intent(this, MeshClientService::class.java).setAction(MeshClientService.ACTION_STOP))
             } else {
+                val hub = etHubUrl.text.toString().trim()
+                if (hub.isNotEmpty() && !hub.startsWith("ws://", ignoreCase = true) && !hub.startsWith("wss://", ignoreCase = true)) {
+                    Toast.makeText(this, getString(R.string.toast_invalid_hub_url), Toast.LENGTH_SHORT).show()
+                    return@setOnClickListener
+                }
                 val intent = Intent(this, MeshClientService::class.java).setAction(MeshClientService.ACTION_START)
                 ContextCompat.startForegroundService(this, intent)
             }
@@ -167,45 +174,67 @@ class MainActivity : AppCompatActivity() {
         }
 
         findViewById<Button>(R.id.btnA11ySettings).setOnClickListener {
-            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+            runCatching {
+                startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+            }.onFailure {
+                Toast.makeText(this, getString(R.string.toast_open_settings_failed), Toast.LENGTH_SHORT).show()
+            }
         }
 
         findViewById<Button>(R.id.btnBatteryOpt).setOnClickListener {
             val pm = getSystemService(PowerManager::class.java)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !pm.isIgnoringBatteryOptimizations(packageName)) {
-                val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS)
-                    .setData(Uri.parse("package:$packageName"))
-                startActivity(intent)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && pm.isIgnoringBatteryOptimizations(packageName)) {
+                Toast.makeText(this, getString(R.string.toast_battery_already_ignored), Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                val ok = runCatching {
+                    val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS)
+                        .setData(Uri.parse("package:$packageName"))
+                    startActivity(intent)
+                    true
+                }.getOrDefault(false)
+                if (!ok) {
+                    runCatching {
+                        startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                    }.onFailure {
+                        Toast.makeText(this, getString(R.string.toast_open_settings_failed), Toast.LENGTH_SHORT).show()
+                    }
+                }
             }
         }
 
         runCatching { Shizuku.addRequestPermissionResultListener(shizukuPermListener) }
 
         lifecycleScope.launch {
-            MeshClientService.connState.collectLatest { st ->
-                tvConnStatus.text = getString(R.string.status_conn_fmt, st.toLabel(this@MainActivity))
-                val accent = when (st) {
-                    is MeshClientService.ConnState.Connected -> Color.parseColor("#34D399")
-                    is MeshClientService.ConnState.Connecting,
-                    is MeshClientService.ConnState.Reconnecting -> Color.parseColor("#FBBF24")
-                    is MeshClientService.ConnState.MissingConfig -> Color.parseColor("#F87171")
-                    MeshClientService.ConnState.Disconnected -> Color.parseColor("#94A3B8")
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                launch {
+                    MeshClientService.connState.collectLatest { st ->
+                        tvConnStatus.text = getString(R.string.status_conn_fmt, st.toLabel(this@MainActivity))
+                        val accent = when (st) {
+                            is MeshClientService.ConnState.Connected -> Color.parseColor("#34D399")
+                            is MeshClientService.ConnState.Connecting,
+                            is MeshClientService.ConnState.Reconnecting -> Color.parseColor("#FBBF24")
+                            is MeshClientService.ConnState.MissingConfig -> Color.parseColor("#F87171")
+                            MeshClientService.ConnState.Disconnected -> Color.parseColor("#94A3B8")
+                        }
+                        tvConnStatus.setTextColor(accent)
+                        viewConnDot.backgroundTintList = ColorStateList.valueOf(accent)
+                    }
                 }
-                tvConnStatus.setTextColor(accent)
-                viewConnDot.backgroundTintList = ColorStateList.valueOf(accent)
-            }
-        }
-        lifecycleScope.launch {
-            MeshClientService.running.collectLatest { isRun ->
-                btnToggleConnect.text = getString(if (isRun) R.string.btn_disconnect else R.string.btn_connect)
-                btnToggleConnect.backgroundTintList = ColorStateList.valueOf(
-                    Color.parseColor(if (isRun) "#DC2626" else "#2563EB")
-                )
-            }
-        }
-        lifecycleScope.launch {
-            MeshClientService.logs.collectLatest { log ->
-                tvLogs.text = log
+                launch {
+                    MeshClientService.running.collectLatest { isRun ->
+                        btnToggleConnect.text = getString(if (isRun) R.string.btn_disconnect else R.string.btn_connect)
+                        btnToggleConnect.backgroundTintList = ColorStateList.valueOf(
+                            Color.parseColor(if (isRun) "#DC2626" else "#2563EB")
+                        )
+                    }
+                }
+                launch {
+                    MeshClientService.logs.collectLatest { log ->
+                        tvLogs.text = log
+                    }
+                }
             }
         }
 
@@ -347,7 +376,9 @@ class MainActivity : AppCompatActivity() {
                 val apkFile = withContext(Dispatchers.IO) {
                     AppUpdater.downloadApk(this@MainActivity, info) { pct ->
                         runOnUiThread {
-                            btnCheckUpdate.text = getString(R.string.btn_downloading_ver, info.latestVersion, pct)
+                            if (!isFinishing && !isDestroyed) {
+                                btnCheckUpdate.text = getString(R.string.btn_downloading_ver, info.latestVersion, pct)
+                            }
                         }
                     }
                 }
@@ -419,29 +450,32 @@ class MainActivity : AppCompatActivity() {
         }
 
         lifecycleScope.launch {
-            StandaloneServerService.running.collectLatest { isRun ->
-                val cur = NodeConfig.load(this@MainActivity)
-                btnToggleLocalMcp.text = getString(if (isRun) R.string.btn_stop_local else R.string.btn_start_local)
-                btnToggleLocalMcp.backgroundTintList = ColorStateList.valueOf(
-                    Color.parseColor(if (isRun) "#DC2626" else "#10B981")
-                )
-                val bind = if (cur.localMcpAllowLan) "0.0.0.0:${cur.localMcpPort}" else "127.0.0.1:${cur.localMcpPort}"
-                tvLocalMcpStatus.text = if (isRun) {
-                    getString(R.string.status_local_running, bind)
-                } else {
-                    getString(R.string.status_local_stopped)
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                launch {
+                    StandaloneServerService.running.collectLatest { isRun ->
+                        val cur = NodeConfig.load(this@MainActivity)
+                        btnToggleLocalMcp.text = getString(if (isRun) R.string.btn_stop_local else R.string.btn_start_local)
+                        btnToggleLocalMcp.backgroundTintList = ColorStateList.valueOf(
+                            Color.parseColor(if (isRun) "#DC2626" else "#10B981")
+                        )
+                        val bind = if (cur.localMcpAllowLan) "0.0.0.0:${cur.localMcpPort}" else "127.0.0.1:${cur.localMcpPort}"
+                        tvLocalMcpStatus.text = if (isRun) {
+                            getString(R.string.status_local_running, bind)
+                        } else {
+                            getString(R.string.status_local_stopped)
+                        }
+                        tvLocalMcpStatus.setTextColor(Color.parseColor(if (isRun) "#34D399" else "#E2E8F0"))
+                    }
                 }
-                tvLocalMcpStatus.setTextColor(Color.parseColor(if (isRun) "#34D399" else "#E2E8F0"))
-            }
-        }
-
-        lifecycleScope.launch {
-            StandaloneServerService.endpoints.collectLatest { eps ->
-                if (eps.isEmpty()) {
-                    tvLocalEndpoints.visibility = View.GONE
-                } else {
-                    tvLocalEndpoints.visibility = View.VISIBLE
-                    tvLocalEndpoints.text = eps.joinToString("\n") { "${it.first}: ${it.second}" }
+                launch {
+                    StandaloneServerService.endpoints.collectLatest { eps ->
+                        if (eps.isEmpty()) {
+                            tvLocalEndpoints.visibility = View.GONE
+                        } else {
+                            tvLocalEndpoints.visibility = View.VISIBLE
+                            tvLocalEndpoints.text = eps.joinToString("\n") { "${it.first}: ${it.second}" }
+                        }
+                    }
                 }
             }
         }
@@ -505,6 +539,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
             AddonManager.statuses.collectLatest { map ->
                 val st = map[kind] ?: AddonStatus.NotInstalled
                 when (st) {
@@ -568,6 +603,27 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
             }
+            }
+        }
+    }
+
+    private fun styledDialogInput(hintRes: Int, initial: String): EditText {
+        val dp = resources.displayMetrics.density
+        return EditText(this).apply {
+            hint = getString(hintRes)
+            setText(initial)
+            setTextColor(Color.parseColor("#F8FAFC"))
+            setHintTextColor(Color.parseColor("#64748B"))
+            setBackgroundResource(R.drawable.bg_input)
+            textSize = 13.5f
+            isSingleLine = true
+            setPadding((14 * dp).toInt(), (11 * dp).toInt(), (14 * dp).toInt(), (11 * dp).toInt())
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = (8 * dp).toInt()
+            }
         }
     }
 
@@ -579,10 +635,7 @@ class MainActivity : AppCompatActivity() {
         }
         when (kind) {
             AddonKind.CLOUDFLARED -> {
-                val et = EditText(this).apply {
-                    hint = getString(R.string.dialog_cf_hint)
-                    setText(cfg.cfTunnelToken)
-                }
+                val et = styledDialogInput(R.string.dialog_cf_hint, cfg.cfTunnelToken)
                 container.addView(et)
                 AlertDialog.Builder(this)
                     .setTitle(R.string.dialog_cf_title)
@@ -594,14 +647,8 @@ class MainActivity : AppCompatActivity() {
                     .show()
             }
             AddonKind.NGROK -> {
-                val etToken = EditText(this).apply {
-                    hint = getString(R.string.dialog_ngrok_token_hint)
-                    setText(cfg.ngrokAuthToken)
-                }
-                val etDomain = EditText(this).apply {
-                    hint = getString(R.string.dialog_ngrok_domain_hint)
-                    setText(cfg.ngrokDomain)
-                }
+                val etToken = styledDialogInput(R.string.dialog_ngrok_token_hint, cfg.ngrokAuthToken)
+                val etDomain = styledDialogInput(R.string.dialog_ngrok_domain_hint, cfg.ngrokDomain)
                 container.addView(etToken)
                 container.addView(etDomain)
                 AlertDialog.Builder(this)
@@ -614,10 +661,7 @@ class MainActivity : AppCompatActivity() {
                     .show()
             }
             AddonKind.TSBRIDGE -> {
-                val etKey = EditText(this).apply {
-                    hint = getString(R.string.dialog_ts_key_hint)
-                    setText(cfg.tsAuthKey)
-                }
+                val etKey = styledDialogInput(R.string.dialog_ts_key_hint, cfg.tsAuthKey)
                 val cbFunnel = CheckBox(this).apply {
                     text = getString(R.string.dialog_ts_funnel)
                     isChecked = cfg.tsFunnelEnabled

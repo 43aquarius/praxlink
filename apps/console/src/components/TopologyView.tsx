@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useI18n } from '../i18n';
 import type {
   DockerContainer,
@@ -65,8 +65,12 @@ export const TopologyView: React.FC<TopologyViewProps> = ({
   const [screenGrid, setScreenGrid] = useState(false);
   const [screenSharp, setScreenSharp] = useState(false);
   const [screenVirtual, setScreenVirtual] = useState(false);
+  const screenReqRef = useRef(0);
+  const winReqRef = useRef(0);
+  const dockerReqRef = useRef(0);
 
   const captureScreen = async (nodeId: string) => {
+    const reqId = ++screenReqRef.current;
     setScreenLoading(true);
     setScreenErr(null);
     try {
@@ -82,6 +86,7 @@ export const TopologyView: React.FC<TopologyViewProps> = ({
         args.virtual_display = true;
       }
       const res = await invokeNode(nodeId, 'desktop_screenshot', args);
+      if (reqId !== screenReqRef.current) return;
       if (!res.ok) {
         setScreenErr(res.error || t('unknownError'));
         return;
@@ -109,9 +114,9 @@ export const TopologyView: React.FC<TopologyViewProps> = ({
         kb: Math.max(1, Math.round((b64.length * 3) / 4 / 1024)),
       });
     } catch (e) {
-      setScreenErr(String(e));
+      if (reqId === screenReqRef.current) setScreenErr(String(e));
     } finally {
-      setScreenLoading(false);
+      if (reqId === screenReqRef.current) setScreenLoading(false);
     }
   };
 
@@ -166,9 +171,18 @@ export const TopologyView: React.FC<TopologyViewProps> = ({
   };
 
   useEffect(() => {
-    loadFleet();
-    const timer = setInterval(loadFleet, 12000);
-    return () => clearInterval(timer);
+    void loadFleet();
+    const timer = window.setInterval(() => {
+      if (!document.hidden) void loadFleet();
+    }, 12000);
+    const onVisible = () => {
+      if (!document.hidden) void loadFleet();
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
   }, []);
 
   const invokeNode = async (
@@ -199,10 +213,12 @@ export const TopologyView: React.FC<TopologyViewProps> = ({
   };
 
   const loadWindows = async (nodeId: string) => {
+    const reqId = ++winReqRef.current;
     setWinLoading(true);
     setWinError(null);
     try {
       const res = await invokeNode(nodeId, 'pc_window_list', {});
+      if (reqId !== winReqRef.current) return;
       if (!res.ok) {
         setWinError(res.error || t('failedListWindows'));
         setWindows([]);
@@ -218,18 +234,20 @@ export const TopologyView: React.FC<TopologyViewProps> = ({
         setWindows([]);
       }
     } catch (e) {
-      setWinError(String(e));
+      if (reqId === winReqRef.current) setWinError(String(e));
     } finally {
-      setWinLoading(false);
+      if (reqId === winReqRef.current) setWinLoading(false);
     }
   };
 
   const loadDocker = async (nodeId: string) => {
+    const reqId = ++dockerReqRef.current;
     setDockerLoading(true);
     setDockerError(null);
     setDockerLogs(null);
     try {
       const res = await invokeNode(nodeId, 'ops_docker_ps', { all: true });
+      if (reqId !== dockerReqRef.current) return;
       if (!res.ok) {
         setDockerError(res.error || t('dockerUnavailable'));
         setContainers([]);
@@ -239,9 +257,9 @@ export const TopologyView: React.FC<TopologyViewProps> = ({
         setContainers([]);
       }
     } catch (e) {
-      setDockerError(String(e));
+      if (reqId === dockerReqRef.current) setDockerError(String(e));
     } finally {
-      setDockerLoading(false);
+      if (reqId === dockerReqRef.current) setDockerLoading(false);
     }
   };
 
@@ -285,20 +303,34 @@ export const TopologyView: React.FC<TopologyViewProps> = ({
   };
 
   const handleKillProcess = async (pid: number) => {
-    await invokeNode(activeNode, 'pc_process_kill', { pid });
-    setConfirmKillPid(null);
-    loadFleet();
+    try {
+      await invokeNode(activeNode, 'pc_process_kill', { pid });
+    } catch {
+      // ignore
+    } finally {
+      setConfirmKillPid(null);
+      void loadFleet();
+    }
   };
 
   const handleDockerAction = async (container: string, action: string) => {
     setDockerLoading(true);
-    await invokeNode(activeNode, 'ops_docker_action', { container, action });
-    await loadDocker(activeNode);
+    try {
+      await invokeNode(activeNode, 'ops_docker_action', { container, action });
+    } catch (e) {
+      setDockerError(String(e));
+    } finally {
+      await loadDocker(activeNode);
+    }
   };
 
   const handleDockerLogs = async (container: string) => {
-    const res = await invokeNode(activeNode, 'ops_docker_logs', { container, tail: 80 });
-    setDockerLogs({ name: container, text: formatInvokeOutput(res) });
+    try {
+      const res = await invokeNode(activeNode, 'ops_docker_logs', { container, tail: 80 });
+      setDockerLogs({ name: container, text: formatInvokeOutput(res) });
+    } catch (e) {
+      setDockerError(String(e));
+    }
   };
 
   const runQuickAction = async (
@@ -324,29 +356,31 @@ export const TopologyView: React.FC<TopologyViewProps> = ({
   };
 
   const activeSys = fleetSysInfo[activeNode];
-  const filteredWindows = windows.filter((w) => {
-    if (!winFilter.trim()) return true;
-    const q = winFilter.toLowerCase();
-    return (
-      (w.title || '').toLowerCase().includes(q) ||
-      (w.process || '').toLowerCase().includes(q) ||
-      String(w.pid || '').includes(q)
+  const filteredWindows = useMemo(() => {
+    const q = winFilter.trim().toLowerCase();
+    if (!q) return windows;
+    return windows.filter(
+      (w) =>
+        (w.title || '').toLowerCase().includes(q) ||
+        (w.process || '').toLowerCase().includes(q) ||
+        String(w.pid || '').includes(q)
     );
-  });
+  }, [windows, winFilter]);
 
-  const trustedSet = new Set(trustedNodes);
-  const activeNodeObj = nodes.find((n) => n.id === activeNode);
+  const trustedSet = useMemo(() => new Set(trustedNodes), [trustedNodes]);
+  const activeNodeObj = useMemo(() => nodes.find((n) => n.id === activeNode), [nodes, activeNode]);
   const isActiveAndroid = (activeNodeObj?.os || '').toLowerCase() === 'android';
 
-  const validMetrics = nodes
-    .map((n) => fleetSysInfo[n.id])
-    .filter((i): i is SysInfo => Boolean(i && i.cpu && i.memory));
-  const avgCpu = validMetrics.length
-    ? validMetrics.reduce((a, b) => a + b.cpu.global_usage_pct, 0) / validMetrics.length
-    : null;
-  const avgRam = validMetrics.length
-    ? validMetrics.reduce((a, b) => a + b.memory.usage_pct, 0) / validMetrics.length
-    : null;
+  const { avgCpu, avgRam } = useMemo(() => {
+    const valid = nodes
+      .map((n) => fleetSysInfo[n.id])
+      .filter((i): i is SysInfo => Boolean(i && i.cpu && i.memory));
+    if (valid.length === 0) return { avgCpu: null as number | null, avgRam: null as number | null };
+    return {
+      avgCpu: valid.reduce((a, b) => a + b.cpu.global_usage_pct, 0) / valid.length,
+      avgRam: valid.reduce((a, b) => a + b.memory.usage_pct, 0) / valid.length,
+    };
+  }, [nodes, fleetSysInfo]);
 
   const barTone = (pct: number) =>
     pct >= 85 ? 'bar-danger' : pct >= 65 ? 'bar-warn' : 'bar-ok';

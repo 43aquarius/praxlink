@@ -142,6 +142,9 @@
     <string name="btn_copy_logs">Copy</string>
     <string name="btn_clear_logs">Clear</string>
     <string name="toast_logs_copied">Logs copied to clipboard</string>
+    <string name="toast_battery_already_ignored">Battery optimization is already disabled for PraxLink</string>
+    <string name="toast_open_settings_failed">Unable to open system settings on this device</string>
+    <string name="toast_invalid_hub_url">Hub URL must start with ws:// or wss://</string>
 </resources>
 
 
