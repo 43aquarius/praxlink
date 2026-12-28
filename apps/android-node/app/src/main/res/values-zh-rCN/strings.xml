@@ -5,7 +5,6 @@
 
     <!-- Header -->
     <string name="title_main">PraxLink</string>
-    <string name="subtitle_main">双引擎组网节点（Shizuku 隐身 + 按需无障碍）</string>
     <string name="btn_switch_lang">EN</string>
 
     <!-- Status Card -->

@@ -179,6 +179,8 @@ jobs:
         run: |
           set -euo pipefail
           TAG="${GITHUB_REF_NAME}"
+          REPO="${GITHUB_REPOSITORY}"
+          BASE_URL="https://github.com/${REPO}/releases/download/${TAG}"
           PREV_TAG="$(git describe --tags --abbrev=0 --match 'v[0-9]*' "${TAG}^" 2>/dev/null || true)"
 
           rm -f dist/SHA256SUMS.txt
@@ -187,22 +189,90 @@ jobs:
             sha256sum $(find . -maxdepth 1 -type f -printf '%f\n' | sort) > SHA256SUMS.txt
           )
 
+          if [ -n "${PREV_TAG}" ]; then
+            COMMITS="$(git log --no-merges --pretty=format:'%s (%h)' "${PREV_TAG}..${TAG}" || true)"
+          else
+            COMMITS="$(git log -n 20 --no-merges --pretty=format:'%s (%h)' || true)"
+          fi
+
+          FIX_LINES=""
+          FEAT_LINES=""
+          OPT_LINES=""
+          while IFS= read -r line; do
+            [ -z "$line" ] && continue
+            case "$line" in
+              fix:*|fix\(*)
+                FIX_LINES="${FIX_LINES}- ${line}"$'\n'
+                ;;
+              feat:*|feat\(*)
+                FEAT_LINES="${FEAT_LINES}- ${line}"$'\n'
+                ;;
+              *)
+                OPT_LINES="${OPT_LINES}- ${line}"$'\n'
+                ;;
+            esac
+          done <<< "$COMMITS"
+
           {
-            echo "## PraxLink ${TAG}"
+            echo "## ${TAG}"
             echo ""
-            echo "### Changes"
             if [ -n "${PREV_TAG}" ]; then
-              echo "_Diff range: \`${PREV_TAG}...${TAG}\`_"
+              echo "- 变更对比：[\`${PREV_TAG}...${TAG}\`](https://github.com/${REPO}/compare/${PREV_TAG}...${TAG})"
               echo ""
-              git log --no-merges --pretty=format:'- %s (%h)' "${PREV_TAG}..${TAG}" || echo "- Release ${TAG}"
-            else
-              echo "_Initial tagged release summary:_"
-              echo ""
-              git log -n 20 --no-merges --pretty=format:'- %s (%h)' || echo "- Release ${TAG}"
             fi
+
+            if [ -n "${FIX_LINES}" ]; then
+              echo "<details>"
+              echo "<summary><strong> 🐞 修复问题 </strong></summary>"
+              echo ""
+              printf "%s" "${FIX_LINES}"
+              echo ""
+              echo "</details>"
+              echo ""
+            fi
+
+            if [ -n "${FEAT_LINES}" ]; then
+              echo "<details>"
+              echo "<summary><strong> ✨ 新增功能 </strong></summary>"
+              echo ""
+              printf "%s" "${FEAT_LINES}"
+              echo ""
+              echo "</details>"
+              echo ""
+            fi
+
+            if [ -n "${OPT_LINES}" ]; then
+              echo "<details>"
+              echo "<summary><strong> 🚀 优化改进 </strong></summary>"
+              echo ""
+              printf "%s" "${OPT_LINES}"
+              echo ""
+              echo "</details>"
+              echo ""
+            fi
+
+            echo "## 下载地址"
             echo ""
+            echo "### Windows"
+            echo "#### CLI / Hub 单文件"
+            echo "- [64位(常用)](${BASE_URL}/praxlink.exe)"
             echo ""
-            echo "### Artifacts"
+            echo "### macOS"
+            echo "- [Apple M芯片](${BASE_URL}/praxlink-macos.tar.gz)"
+            echo ""
+            echo "### Linux"
+            echo "- [64位 (x86_64)](${BASE_URL}/praxlink-linux.tar.gz)"
+            echo ""
+            echo "### Android"
+            echo "- [Android 节点 APK](${BASE_URL}/praxlink.apk)"
+            echo ""
+            echo "### 可选穿透组件 (tsbridge)"
+            echo "- [Android ARM64](${BASE_URL}/tsbridge-android-arm64) | [Linux 64位](${BASE_URL}/tsbridge-linux-amd64) | [Linux ARM64](${BASE_URL}/tsbridge-linux-arm64) | [Windows 64位](${BASE_URL}/tsbridge-windows-amd64.exe) | [macOS Apple M芯片](${BASE_URL}/tsbridge-macos-arm64) | [macOS Intel芯片](${BASE_URL}/tsbridge-macos-amd64)"
+            echo ""
+            echo "<details>"
+            echo "<summary><strong> 🔐 SHA-256 校验与快速验证 </strong></summary>"
+            echo ""
+            echo "- 校验文件：[SHA256SUMS.txt](${BASE_URL}/SHA256SUMS.txt)"
             echo ""
             echo "| File | Platform / Component | Size | SHA-256 |"
             echo "| --- | --- | ---: | --- |"
@@ -222,19 +292,16 @@ jobs:
                 tsbridge-macos-amd64) platform="Optional addon: tsbridge (macOS x86_64)" ;;
                 *) platform="Release artifact" ;;
               esac
-              echo "| \`${fname}\` | ${platform} | ${size} | \`${hash}\` |"
+              echo "| [\`${fname}\`](${BASE_URL}/${fname}) | ${platform} | ${size} | \`${hash}\` |"
             done < dist/SHA256SUMS.txt
             echo ""
-            echo "### Verification"
             echo '```bash'
             echo "sha256sum -c SHA256SUMS.txt"
-            echo '```'
-            echo ""
-            echo "### Quick Check"
-            echo '```bash'
             echo "praxlink doctor"
             echo "praxlink install-mcp --target cursor --dry-run"
             echo '```'
+            echo ""
+            echo "</details>"
           } > RELEASE_BODY.md
 
           cat RELEASE_BODY.md

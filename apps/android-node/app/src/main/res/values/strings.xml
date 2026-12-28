@@ -5,7 +5,6 @@
 
     <!-- Header -->
     <string name="title_main">PraxLink</string>
-    <string name="subtitle_main">Dual-Engine Mesh Node (Shizuku Stealth + Accessibility)</string>
     <string name="btn_switch_lang">中文</string>
 
     <!-- Status Card -->
