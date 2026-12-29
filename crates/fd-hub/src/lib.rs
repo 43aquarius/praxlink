@@ -172,7 +172,7 @@ fn is_mutating_desktop_tool(tool: &str, args: &Value) -> bool {
         ),
         "desktop_window" => !matches!(
             args.get("action").and_then(|v| v.as_str()).unwrap_or(""),
-            "list_displays" | "list_surfaces"
+            "list_displays" | "list_surfaces" | "vdd_status"
         ),
         "desktop_notifications" => !matches!(
             args.get("action").and_then(|v| v.as_str()).unwrap_or("list"),
@@ -2086,5 +2086,14 @@ OPENAI_API_KEY=sk-proj-1234567890abcdefghijklmnop
         assert_eq!(replay.status(), 401);
 
         let _ = std::fs::remove_dir_all(ws);
+    }
+
+    #[test]
+    fn desktop_window_vdd_status_is_non_mutating_for_desktop_lock() {
+        assert!(!is_mutating_desktop_tool("desktop_window", &json!({"action": "list_displays"})));
+        assert!(!is_mutating_desktop_tool("desktop_window", &json!({"action": "vdd_status"})));
+        assert!(is_mutating_desktop_tool("desktop_window", &json!({"action": "move_to_display"})));
+        assert!(is_mutating_desktop_tool("desktop_window", &json!({"action": "vdd_enable"})));
+        assert!(is_mutating_desktop_tool("desktop_window", &json!({"action": "vdd_disable"})));
     }
 }

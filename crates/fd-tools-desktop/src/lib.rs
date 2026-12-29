@@ -2,6 +2,7 @@
 
 pub mod determinism;
 pub mod guard;
+pub mod virtual_display;
 
 use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};
@@ -186,7 +187,7 @@ pub fn desktop_tool_schemas() -> Vec<Value> {
                         "app": { "type": "string", "description": "Target application name" },
                         "window_id": { "type": "string", "description": "Target window ID" },
                         "screen": { "type": "integer", "minimum": 0, "description": "Optional display index (cannot combine with app/window_id; Android: 1 uses VirtualDisplay)" },
-                        "virtual_display": { "type": "boolean", "default": false, "description": "Capture Android background VirtualDisplay" },
+                        "virtual_display": { "type": "boolean", "default": false, "description": "Capture virtual/secondary display (Windows VDD / secondary monitor or Android background VirtualDisplay)" },
                         "output_path": { "type": "string", "description": "Optional file path to save PNG instead of returning inline MCP ImageContent" },
                         "max_edge": { "type": "integer", "default": 1280, "minimum": 240, "maximum": 4096, "description": "Max long-edge resolution in pixels (use 480 for fast low-res preview)" },
                         "jpeg_quality": { "type": "integer", "default": 72, "minimum": 20, "maximum": 95, "description": "JPEG quality (20..95; use 35..45 for fast low-res preview)" },
@@ -344,7 +345,7 @@ pub fn desktop_tool_schemas() -> Vec<Value> {
                         "app": { "type": "string", "description": "Default app name inherited by steps" },
                         "window_id": { "type": "string", "description": "Default window_id inherited by steps" },
                         "screen": { "type": "integer", "minimum": 0, "description": "Default display index inherited by steps" },
-                        "virtual_display": { "type": "boolean", "default": false, "description": "Default VirtualDisplay flag inherited by steps (Android)" },
+                        "virtual_display": { "type": "boolean", "default": false, "description": "Default virtual_display flag inherited by steps (Windows VDD / secondary monitor or Android VirtualDisplay)" },
                         "headed": { "type": "boolean", "default": false },
                         "dry_run": { "type": "boolean", "default": false, "description": "Validate step syntax and target window without sending any real input" },
                         "disable_loop_guard": { "type": "boolean", "default": false, "description": "Disable automatic consecutive no-change / repeated-state loop halting" },
@@ -521,14 +522,14 @@ pub fn desktop_tool_schemas() -> Vec<Value> {
             }),
             json!({
                 "name": "desktop_window",
-                "description": "Manage desktop windows and inspect displays/surfaces: minimize, maximize, restore, move (x,y), resize (width,height), list_displays, or list_surfaces.",
+                "description": "Manage desktop windows, displays, surfaces, and Windows virtual display drivers (VDD): minimize, maximize, restore, move (x,y), resize (width,height), move_to_display, list_displays, list_surfaces, vdd_status, vdd_enable, or vdd_disable.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
                         "node": { "type": "string" },
                         "action": {
                             "type": "string",
-                            "enum": ["minimize", "maximize", "restore", "move", "resize", "list_displays", "list_surfaces"]
+                            "enum": ["minimize", "maximize", "restore", "move", "resize", "move_to_display", "list_displays", "list_surfaces", "vdd_status", "vdd_enable", "vdd_disable"]
                         },
                         "app": { "type": "string" },
                         "window_id": { "type": "string" },
@@ -536,6 +537,10 @@ pub fn desktop_tool_schemas() -> Vec<Value> {
                         "y": { "type": "number", "description": "Target y coordinate for action='move'" },
                         "width": { "type": "number", "description": "Target width for action='resize'" },
                         "height": { "type": "number", "description": "Target height for action='resize'" },
+                        "screen": { "type": "integer", "minimum": 0, "description": "Target display index for action='move_to_display'" },
+                        "virtual_display": { "type": "boolean", "default": false, "description": "Auto-select virtual/secondary display for action='move_to_display'" },
+                        "maximize": { "type": "boolean", "default": false, "description": "Maximize window after moving to target display (for action='move_to_display')" },
+                        "device_id": { "type": "string", "description": "Optional Windows PnP InstanceId for action='vdd_enable' or 'vdd_disable'" },
                         "headed": { "type": "boolean", "default": false, "description": "Allow foreground/focus interaction policy" },
                         "return_snapshot": { "type": "boolean", "default": false },
                         "return_screenshot": { "type": "boolean", "default": false },
@@ -1727,6 +1732,50 @@ fn parse_modifiers(val: Option<&Value>) -> Vec<agent_desktop_core::Modifier> {
 }
 
 #[cfg(feature = "embedded")]
+fn display_descriptors_from_core(
+    displays: &[agent_desktop_core::DisplayInfo],
+) -> Vec<virtual_display::DisplayDescriptor> {
+    displays
+        .iter()
+        .map(|d| virtual_display::DisplayDescriptor {
+            id: d.id.clone(),
+            x: d.bounds.x,
+            y: d.bounds.y,
+            width: d.bounds.width,
+            height: d.bounds.height,
+            is_primary: d.is_primary,
+            scale: d.scale,
+        })
+        .collect()
+}
+
+#[cfg(feature = "embedded")]
+fn resolve_effective_screen(
+    adapter: &dyn agent_desktop_core::adapter::PlatformAdapter,
+    args: &Value,
+) -> Result<Option<usize>> {
+    if let Some(s) = args.get("screen").and_then(|v| v.as_u64()).map(|n| n as usize) {
+        return Ok(Some(s));
+    }
+    let want_virtual = args
+        .get("virtual_display")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    if !want_virtual {
+        return Ok(None);
+    }
+    let deadline = agent_desktop_core::Deadline::standard()
+        .map_err(|e| anyhow::anyhow!("{}", e))?;
+    let raw_displays = adapter
+        .list_displays(deadline)
+        .map_err(|e| anyhow::anyhow!("{}", e))?;
+    let descriptors = display_descriptors_from_core(&raw_displays);
+    let vdd_status = virtual_display::probe_vdd_status();
+    let idx = virtual_display::resolve_virtual_display_index(&descriptors, &vdd_status)?;
+    Ok(Some(idx))
+}
+
+#[cfg(feature = "embedded")]
 fn resolve_target_rect(
     adapter: &dyn agent_desktop_core::adapter::PlatformAdapter,
     app: Option<&str>,
@@ -1969,7 +2018,11 @@ fn attach_post_action_observation(
 
     let app = args.get("app").and_then(|v| v.as_str()).map(String::from);
     let window_id = args.get("window_id").and_then(|v| v.as_str()).map(String::from);
-    let screen = args.get("screen").and_then(|v| v.as_u64()).map(|n| n as usize);
+    let screen = if app.is_none() && window_id.is_none() {
+        resolve_effective_screen(adapter, args).ok().flatten()
+    } else {
+        None
+    };
 
     if !result.is_object() {
         result = json!({ "action_result": result });
@@ -2211,6 +2264,7 @@ fn execute_batch_step_once(
     step: &Value,
     app: Option<&str>,
     window_id: Option<&str>,
+    batch_screen: Option<usize>,
     headed: bool,
     allow_approved_hash: Option<&str>,
     batch_settle_ms: Option<&Value>,
@@ -2395,6 +2449,17 @@ fn execute_batch_step_once(
                 obj.insert("window_id".into(), json!(w));
             }
         }
+        if !obj.contains_key("screen") {
+            let step_wants_virtual = obj
+                .get("virtual_display")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            if !step_wants_virtual {
+                if let Some(s) = batch_screen {
+                    obj.insert("screen".into(), json!(s));
+                }
+            }
+        }
         if !obj.contains_key("headed") {
             obj.insert("headed".into(), json!(headed));
         }
@@ -2511,7 +2576,6 @@ fn exec_single_desktop_step(
             helpers::{AppArgs, RefArgs},
             hover::{self, HoverArgs},
             list_apps::{self, ListAppsArgs},
-            list_displays,
             list_notifications::{self, ListNotificationsArgs},
             list_surfaces::{self, ListSurfacesArgs},
             list_windows::{self, ListWindowsArgs},
@@ -2537,7 +2601,20 @@ fn exec_single_desktop_step(
 
     let app = args.get("app").and_then(|v| v.as_str());
     let window_id = args.get("window_id").and_then(|v| v.as_str());
-    let screen = args.get("screen").and_then(|v| v.as_u64()).map(|n| n as usize);
+    let virtual_display_flag = args
+        .get("virtual_display")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let skip_eager_screen_resolve = tool == "desktop_window"
+        && matches!(
+            args.get("action").and_then(|v| v.as_str()).unwrap_or(""),
+            "list_displays" | "list_surfaces" | "vdd_status" | "vdd_enable" | "vdd_disable"
+        );
+    let screen = if skip_eager_screen_resolve {
+        None
+    } else {
+        resolve_effective_screen(adapter_ref, args)?
+    };
     let headed = args.get("headed").and_then(|v| v.as_bool()).unwrap_or(false);
 
     let ref_id_for_err = args.get("ref_id").and_then(|v| v.as_str()).map(String::from);
@@ -2859,6 +2936,11 @@ fn exec_single_desktop_step(
                         obj.insert("window_id".into(), json!(w.id));
                         obj.insert("app".into(), json!(w.app));
                         obj.insert("title".into(), json!(w.title));
+                    } else if let Some(s) = screen {
+                        obj.insert("screen".into(), json!(s));
+                    }
+                    if virtual_display_flag {
+                        obj.insert("virtual_display".into(), json!(true));
                     }
                 }
             }
@@ -3419,6 +3501,7 @@ fn exec_single_desktop_step(
                                         sub,
                                         step_app,
                                         step_wid,
+                                        screen,
                                         headed,
                                         if attempt == 1 && si == 0 { approved_for_step } else { None },
                                         batch_settle_ms.as_ref(),
@@ -3438,6 +3521,7 @@ fn exec_single_desktop_step(
                                     step,
                                     app,
                                     window_id,
+                                    screen,
                                     headed,
                                     if attempt == 1 { approved_for_step } else { None },
                                     batch_settle_ms.as_ref(),
@@ -3511,6 +3595,7 @@ fn exec_single_desktop_step(
                         step,
                         app,
                         window_id,
+                        screen,
                         headed,
                         approved_for_step,
                         batch_settle_ms.as_ref(),
@@ -3707,14 +3792,38 @@ fn exec_single_desktop_step(
                 .get("action")
                 .and_then(|v| v.as_str())
                 .context("missing 'action'")?;
-            let policy = if headed {
-                InteractionPolicy::headed()
-            } else {
-                InteractionPolicy::headless()
+            let make_policy = || {
+                if headed {
+                    InteractionPolicy::headed()
+                } else {
+                    InteractionPolicy::headless()
+                }
             };
-            let mut val = match action {
+            match action {
                 "list_displays" => {
-                    return list_displays::execute(adapter_ref).map_err(map_err);
+                    let deadline = agent_desktop_core::Deadline::standard()
+                        .map_err(|e| anyhow::anyhow!("{}", e))?;
+                    let raw_displays = adapter_ref
+                        .list_displays(deadline)
+                        .map_err(|e| anyhow::anyhow!("{}", e))?;
+                    let descriptors = display_descriptors_from_core(&raw_displays);
+                    let vdd_status = virtual_display::probe_vdd_status();
+                    return Ok(virtual_display::build_enriched_displays_payload(
+                        &descriptors,
+                        &vdd_status,
+                    ));
+                }
+                "vdd_status" => {
+                    let vdd_status = virtual_display::probe_vdd_status();
+                    return Ok(vdd_status.to_json());
+                }
+                "vdd_enable" => {
+                    let device_id = args.get("device_id").and_then(|v| v.as_str());
+                    return virtual_display::toggle_vdd_device(true, device_id);
+                }
+                "vdd_disable" => {
+                    let device_id = args.get("device_id").and_then(|v| v.as_str());
+                    return virtual_display::toggle_vdd_device(false, device_id);
                 }
                 "list_surfaces" => {
                     return list_surfaces::execute(
@@ -3726,13 +3835,154 @@ fn exec_single_desktop_step(
                     )
                     .map_err(map_err);
                 }
+                "move_to_display" => {
+                    let deadline = agent_desktop_core::Deadline::standard()
+                        .map_err(|e| anyhow::anyhow!("{}", e))?;
+                    let raw_displays = adapter_ref
+                        .list_displays(deadline)
+                        .map_err(|e| anyhow::anyhow!("{}", e))?;
+                    let descriptors = display_descriptors_from_core(&raw_displays);
+                    let target_idx = if let Some(s) = screen {
+                        s
+                    } else {
+                        let vdd_status = virtual_display::probe_vdd_status();
+                        virtual_display::resolve_virtual_display_index(&descriptors, &vdd_status)?
+                    };
+                    let target_desc = descriptors.get(target_idx).ok_or_else(|| {
+                        anyhow::anyhow!(
+                            "Target display index {} out of range ({} available)",
+                            target_idx,
+                            descriptors.len()
+                        )
+                    })?;
+
+                    let (current_bounds, win_opt) =
+                        resolve_target_rect(adapter_ref, app, window_id, None)?;
+                    let target_win = win_opt.ok_or_else(|| {
+                        anyhow::anyhow!(
+                            "desktop_window action='move_to_display' requires a target window (pass 'app' or 'window_id', or focus a window first)"
+                        )
+                    })?;
+                    let target_wid = target_win.id.clone();
+                    let target_app = if !target_win.app.is_empty() {
+                        Some(target_win.app.clone())
+                    } else {
+                        app.map(String::from)
+                    };
+
+                    let was_minimized = target_win.state.minimized.unwrap_or(false);
+                    let _ = restore::execute(
+                        AppArgs {
+                            app: target_app.clone(),
+                            window_id: Some(target_wid.clone()),
+                        },
+                        adapter_ref,
+                        make_policy(),
+                    );
+                    if was_minimized {
+                        std::thread::sleep(std::time::Duration::from_millis(80));
+                    }
+
+                    let bounds_tuple = if !was_minimized
+                        && current_bounds.width > 0.0
+                        && current_bounds.height > 0.0
+                    {
+                        Some((
+                            current_bounds.x,
+                            current_bounds.y,
+                            current_bounds.width,
+                            current_bounds.height,
+                        ))
+                    } else {
+                        None
+                    };
+                    let plan = virtual_display::compute_move_to_display_geometry(
+                        target_desc,
+                        bounds_tuple,
+                        40.0,
+                    );
+
+                    move_window::execute(
+                        MoveWindowArgs {
+                            app: target_app.clone(),
+                            window_id: Some(target_wid.clone()),
+                            x: plan.target_x,
+                            y: plan.target_y,
+                        },
+                        adapter_ref,
+                        make_policy(),
+                    )
+                    .map_err(map_err)?;
+
+                    if let (Some(rw), Some(rh)) = (plan.resize_width, plan.resize_height) {
+                        resize_window::execute(
+                            ResizeWindowArgs {
+                                app: target_app.clone(),
+                                window_id: Some(target_wid.clone()),
+                                width: rw,
+                                height: rh,
+                            },
+                            adapter_ref,
+                            make_policy(),
+                        )
+                        .map_err(map_err)?;
+                    }
+
+                    let want_maximize = args
+                        .get("maximize")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false);
+                    if want_maximize {
+                        maximize::execute(
+                            AppArgs {
+                                app: target_app.clone(),
+                                window_id: Some(target_wid.clone()),
+                            },
+                            adapter_ref,
+                            make_policy(),
+                        )
+                        .map_err(map_err)?;
+                    }
+
+                    let mut val = json!({
+                        "status": "ok",
+                        "window_action": "move_to_display",
+                        "window_id": target_wid,
+                        "app": target_win.app,
+                        "title": target_win.title,
+                        "target_screen": target_idx,
+                        "target_display": {
+                            "index": target_idx,
+                            "id": target_desc.id,
+                            "bounds": {
+                                "x": target_desc.x,
+                                "y": target_desc.y,
+                                "width": target_desc.width,
+                                "height": target_desc.height,
+                            },
+                            "is_primary": target_desc.is_primary,
+                            "scale": target_desc.scale,
+                        },
+                        "moved_to": { "x": plan.target_x, "y": plan.target_y },
+                        "maximized": want_maximize,
+                    });
+                    if let (Some(rw), Some(rh)) = (plan.resize_width, plan.resize_height) {
+                        val["resized_to"] = json!({ "width": rw, "height": rh });
+                    }
+                    determinism::annotate_delivery_stop_loss(&mut val, None);
+                    return Ok(attach_post_action_observation(val, args, adapter_ref, ctx, 300));
+                }
+                _ => {}
+            }
+
+            let mut val = match action {
                 "minimize" => minimize::execute(
                     AppArgs {
                         app: app.map(String::from),
                         window_id: window_id.map(String::from),
                     },
                     adapter_ref,
-                    policy,
+                    make_policy(),
                 ),
                 "maximize" => maximize::execute(
                     AppArgs {
@@ -3740,7 +3990,7 @@ fn exec_single_desktop_step(
                         window_id: window_id.map(String::from),
                     },
                     adapter_ref,
-                    policy,
+                    make_policy(),
                 ),
                 "restore" => restore::execute(
                     AppArgs {
@@ -3748,7 +3998,7 @@ fn exec_single_desktop_step(
                         window_id: window_id.map(String::from),
                     },
                     adapter_ref,
-                    policy,
+                    make_policy(),
                 ),
                 "move" => {
                     let x = args.get("x").and_then(|v| v.as_f64()).context("desktop_window action='move' requires numeric 'x'")?;
@@ -3761,7 +4011,7 @@ fn exec_single_desktop_step(
                             y,
                         },
                         adapter_ref,
-                        policy,
+                        make_policy(),
                     )
                 }
                 "resize" => {
@@ -3775,7 +4025,7 @@ fn exec_single_desktop_step(
                             height,
                         },
                         adapter_ref,
-                        policy,
+                        make_policy(),
                     )
                 }
                 other => bail!("Unsupported desktop_window action '{}'", other),
@@ -4130,5 +4380,26 @@ mod tests {
         assert!(repeat_condition_met(&json!({ "until_text": "Order #1001" }), &snap, Some("hash1")));
         assert!(!repeat_condition_met(&json!({ "until_frame_changed": true }), &snap, Some("hash1")));
         assert!(repeat_condition_met(&json!({ "until_frame_changed": true }), &snap, Some("hash0")));
+    }
+
+    #[test]
+    fn desktop_window_schema_exposes_virtual_display_actions_and_params() {
+        let schemas = desktop_tool_schemas();
+        if let Some(win_schema) = schemas.iter().find(|s| s["name"] == "desktop_window") {
+            let actions = win_schema["inputSchema"]["properties"]["action"]["enum"]
+                .as_array()
+                .expect("desktop_window action enum");
+            for expected in ["move_to_display", "vdd_status", "vdd_enable", "vdd_disable"] {
+                assert!(
+                    actions.iter().any(|v| v.as_str() == Some(expected)),
+                    "missing desktop_window action '{}'",
+                    expected
+                );
+            }
+            let props = win_schema["inputSchema"]["properties"].as_object().unwrap();
+            for key in ["screen", "virtual_display", "maximize", "device_id"] {
+                assert!(props.contains_key(key), "missing desktop_window param '{}'", key);
+            }
+        }
     }
 }

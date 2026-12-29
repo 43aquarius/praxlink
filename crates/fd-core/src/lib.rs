@@ -301,7 +301,8 @@ impl PolicyEngine {
             }
             "desktop_window" => {
                 match args.get("action").and_then(|v| v.as_str()).unwrap_or("") {
-                    "list_displays" | "list_surfaces" => RiskLevel::L0,
+                    "list_displays" | "list_surfaces" | "vdd_status" => RiskLevel::L0,
+                    "vdd_enable" | "vdd_disable" => RiskLevel::L2,
                     _ => RiskLevel::L1,
                 }
             }
@@ -359,7 +360,7 @@ impl PolicyEngine {
                 "pc_screenshot", "pc_window_list", "pc_clipboard (read)",
                 "desktop_snapshot", "desktop_find", "desktop_screenshot", "desktop_wait_for",
                 "desktop_list_windows", "desktop_list_apps",
-                "desktop_control (get)", "desktop_window (list_displays/list_surfaces)",
+                "desktop_control (get)", "desktop_window (list_displays/list_surfaces/vdd_status)",
                 "desktop_notifications (list)"
             ],
             "l1_audited": [
@@ -368,7 +369,7 @@ impl PolicyEngine {
                 "desktop_click", "desktop_type", "desktop_press", "desktop_focus_window",
                 "desktop_click_at", "desktop_scroll_at", "desktop_drag",
                 "desktop_input_paste", "desktop_batch",
-                "desktop_control (mutate)", "desktop_window (mutate)",
+                "desktop_control (mutate)", "desktop_window (mutate/move_to_display)",
                 "desktop_notifications (action/dismiss)",
                 "shell_exec (safe commands)", "ops_docker_action (start/restart)",
                 "mcp__* (upstream tools)"
@@ -376,6 +377,7 @@ impl PolicyEngine {
             "l2_hitl_approval": {
                 "tools": [
                     "fs_delete", "pc_process_kill", "desktop_close_app",
+                    "desktop_window (vdd_enable/vdd_disable)",
                     "mcp__agent_desktop__close_app",
                     "ops_docker_action (stop/remove)", "unknown tools"
                 ],
@@ -454,7 +456,11 @@ mod tests {
         assert_eq!(engine.evaluate("desktop_control", &json!({"action": "set_value"})), RiskLevel::L1);
         assert_eq!(engine.evaluate("desktop_window", &json!({"action": "list_displays"})), RiskLevel::L0);
         assert_eq!(engine.evaluate("desktop_window", &json!({"action": "list_surfaces"})), RiskLevel::L0);
+        assert_eq!(engine.evaluate("desktop_window", &json!({"action": "vdd_status"})), RiskLevel::L0);
         assert_eq!(engine.evaluate("desktop_window", &json!({"action": "minimize"})), RiskLevel::L1);
+        assert_eq!(engine.evaluate("desktop_window", &json!({"action": "move_to_display"})), RiskLevel::L1);
+        assert_eq!(engine.evaluate("desktop_window", &json!({"action": "vdd_enable"})), RiskLevel::L2);
+        assert_eq!(engine.evaluate("desktop_window", &json!({"action": "vdd_disable"})), RiskLevel::L2);
         assert_eq!(engine.evaluate("desktop_notifications", &json!({"action": "list"})), RiskLevel::L0);
         assert_eq!(engine.evaluate("desktop_notifications", &json!({"action": "dismiss"})), RiskLevel::L1);
         assert_eq!(
