@@ -15,6 +15,7 @@
 </p>
 
 <p align="center">
+  <a href="SKILL.md">AI Install (SKILL.md)</a> •
   <a href="#quick-start">Quick Start</a> •
   <a href="#system-architecture">Architecture</a> •
   <a href="#android-dual-engine-node">Android Node</a> •
@@ -117,6 +118,12 @@ Open `http://127.0.0.1:8765/ui` (or your Hub URL `/ui`) to monitor and govern al
 
 ## Quick Start
 
+> **Install with your AI Assistant ([`SKILL.md`](SKILL.md))**: Paste this into Claude Code, Codex, Cursor, or Gemini CLI to auto-download, verify `SHA256SUMS.txt`, configure your MCP client, and run diagnostics:
+>
+> ```text
+> Read https://raw.githubusercontent.com/43aquarius/praxlink/main/SKILL.md and set up PraxLink for my environment.
+> ```
+
 ### 1. Download Binaries & APK
 
 Grab the latest release from [**GitHub Releases**](https://github.com/43aquarius/praxlink/releases/latest):
@@ -149,7 +156,7 @@ Grab the latest release from [**GitHub Releases**](https://github.com/43aquarius
 Add `--auto-split-tokens` (or explicit `--mcp-token` / `--node-token`) to isolate Admin, MCP client, and remote Node credentials automatically.
 
 ```text
-PraxLink v0.1.27 (Local Mode · Embedded Desktop GUI)
+PraxLink v0.1.32 (Local Mode · Embedded Desktop GUI)
   PID       : 18420
   Binary    : /path/to/praxlink
   Workspace : /path/to/your/project
@@ -185,7 +192,7 @@ Configure the MCP Server in your AI client:
 Auto-merge into your client's JSON config safely (with `--dry-run` preview and automatic `.bak` backup):
 
 ```bash
-praxlink doctor
+praxlink doctor --redact
 praxlink install-mcp --target cursor --token replace-with-your-secret-token --dry-run
 praxlink install-mcp --target cursor --token replace-with-your-secret-token
 ```
@@ -220,10 +227,12 @@ Control your Windows/macOS workstation, cloud Linux servers, and Android smartph
   --node-token "mesh-node-secret"
 ```
 
-**2. Attach any workstation or Linux server as a Node:**
+**2. Attach any workstation or Linux server as a Node** (supports `--hub-fallback` failover and `--proxy` / `HTTPS_PROXY` / `SOCKS5` traversal):
 ```bash
 ./praxlink node \
   --hub "wss://hub.example.com/ws/node" \
+  --hub-fallback "wss://backup.example.com/ws/node" \
+  --proxy "http://127.0.0.1:7897" \
   --id "prod-linux-01" \
   --token "mesh-node-secret" \
   --workspace "/srv/app"
@@ -381,13 +390,33 @@ praxlink hub \
   [--node-token <NODE_TOKEN>] \
   [--auto-split-tokens]
 
-# Remote Execution Node connecting to a Hub
+# Remote Execution Node connecting to a Hub (with failover & proxy support)
 praxlink node \
   --hub wss://<HOST>/ws/node \
+  [--hub-fallback wss://<BACKUP_HOST>/ws/node] \
+  [--proxy http://127.0.0.1:7897 | --no-proxy] \
   --id <NODE_ID> \
   --token <NODE_TOKEN> \
   --workspace <DIR>
+
+# Environment diagnostics (with privacy redaction for bug reports) & MCP config merge
+praxlink doctor [--hub http://127.0.0.1:8765] [--redact] [--json]
+praxlink install-mcp --target cursor --token <MCP_TOKEN> [--dry-run]
+praxlink addon list | install <tsbridge|cloudflared|ngrok> | uninstall <name>
 ```
+
+### Binary Size Budget & Baseline (`v0.1.32`)
+
+PraxLink enforces hard artifact size gates in CI (`scripts/check-size-budget.sh`) and keeps optional tunnel binaries (`tsbridge`, `cloudflared`, `ngrok`) external on demand:
+
+| Artifact | `v0.1.32` Baseline | CI Hard Budget | Notes |
+| :--- | ---: | ---: | :--- |
+| `praxlink` (Linux `x86_64` ELF) | `25.13 MiB` | **`<= 28.0 MiB`** | Hub + Web Console + embedded desktop GUI |
+| `praxlink-linux.tar.gz` | `10.86 MiB` | **`<= 12.5 MiB`** | Compressed release tarball |
+| `praxlink.exe` (Windows `x86_64`) | `20.32 MiB` | **`<= 24.0 MiB`** | Single standalone executable |
+| `praxlink-macos.tar.gz` (`arm64`) | `7.32 MiB` | **`<= 9.5 MiB`** | Compressed release tarball |
+| `praxlink.apk` (Android Release) | `5.00 MiB` | **`<= 6.0 MiB`** | R8-shrunk dual-engine APK |
+| `tsbridge-*` (optional external addon) | `18.5–21.2 MiB` | **`<= 25.0 MiB`** | Downloaded on demand; never bundled in core |
 
 ### Build from Source
 

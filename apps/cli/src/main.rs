@@ -13,7 +13,7 @@ use fd_mcp_proxy::{
     skills::SkillLoader,
     upstream::{load_mcp_config, McpAggregator, UpstreamServerConfig},
 };
-use fd_runner::{run_node_loop, RunnerConfig};
+use fd_runner::{build_hub_candidates, redact_url_for_log, resolve_effective_proxy, run_node_loop, RunnerConfig};
 use fd_storage::Storage;
 use fd_tools_dev::job::{JobManager, JobOutputLine};
 use std::{collections::HashMap, net::SocketAddr, path::PathBuf, sync::Arc};
@@ -95,6 +95,9 @@ enum Commands {
     Node {
         #[arg(long)]
         hub: String,
+        /// Optional fallback Hub WebSocket URLs (repeatable or comma-separated via PRAXLINK_HUB_FALLBACK)
+        #[arg(long = "hub-fallback", env = "PRAXLINK_HUB_FALLBACK", value_delimiter = ',')]
+        hub_fallback: Vec<String>,
         #[arg(long)]
         id: String,
         #[arg(long, default_value = ".")]
@@ -102,6 +105,12 @@ enum Commands {
         /// Node mesh token (reads PRAXLINK_NODE_TOKEN / PRAXLINK_TOKEN, with legacy FORGEDOCK_* fallback)
         #[arg(long, env = "PRAXLINK_NODE_TOKEN")]
         token: Option<String>,
+        /// Optional outbound proxy URL (http://, socks5://, socks5h://). Falls back to HTTPS_PROXY/HTTP_PROXY/ALL_PROXY.
+        #[arg(long, env = "PRAXLINK_PROXY")]
+        proxy: Option<String>,
+        /// Ignore environment proxy variables (HTTPS_PROXY/HTTP_PROXY/ALL_PROXY) and connect directly
+        #[arg(long, default_value_t = false)]
+        no_proxy: bool,
     },
     /// Manage optional external tunnel addons (tsbridge, cloudflared, ngrok)
     Addon {
@@ -126,6 +135,9 @@ enum Commands {
         /// Exit non-zero on warnings as well as failures
         #[arg(long, default_value_t = false)]
         strict: bool,
+        /// Redact home paths, private hosts/IPs, and credentials for safe bug reporting
+        #[arg(long, default_value_t = false)]
+        redact: bool,
     },
     /// Generate or safely merge PraxLink MCP client configuration (JSON)
     InstallMcp {
@@ -301,9 +313,12 @@ async fn main() -> Result<()> {
         }
         Commands::Node {
             hub,
+            hub_fallback,
             id,
             workspace,
             token,
+            proxy,
+            no_proxy,
         } => {
             let resolved_token = token
                 .filter(|s| !s.trim().is_empty())
@@ -324,18 +339,35 @@ async fn main() -> Result<()> {
             let exe_display = std::env::current_exe()
                 .map(|p| p.display().to_string())
                 .unwrap_or_else(|_| "unknown".to_string());
+            let all_hubs = build_hub_candidates(&hub, &hub_fallback);
+            let effective_proxy = resolve_effective_proxy(&hub, proxy.as_deref(), no_proxy);
             println!("PraxLink v{} [node mode]", env!("CARGO_PKG_VERSION"));
             println!("  Node ID   : {}", id);
-            println!("  Hub URL   : {}", hub);
+            println!("  Hub URL   : {}", redact_url_for_log(&hub));
+            if all_hubs.len() > 1 {
+                let fb_list: Vec<String> = all_hubs[1..]
+                    .iter()
+                    .map(|u| redact_url_for_log(u))
+                    .collect();
+                println!("  Fallbacks : {}", fb_list.join(", "));
+            }
+            if let Some(ref p) = effective_proxy {
+                println!("  Proxy     : {}", redact_url_for_log(p));
+            } else if no_proxy {
+                println!("  Proxy     : disabled (--no-proxy)");
+            }
             println!("  PID       : {}", std::process::id());
             println!("  Binary    : {}", exe_display);
             println!("  Workspace : {}", ws.display());
             println!("Connecting to Hub... (Press Ctrl+C to stop)");
             run_node_loop(RunnerConfig {
                 hub_ws_url: hub,
+                hub_fallback_urls: hub_fallback,
                 node_id: id,
                 token: resolved_token,
                 workspace_root: ws,
+                proxy_url: proxy,
+                no_proxy,
             })
             .await?;
         }
@@ -349,6 +381,7 @@ async fn main() -> Result<()> {
             hub,
             json,
             strict,
+            redact,
         } => {
             doctor::run_doctor(doctor::DoctorOptions {
                 workspace,
@@ -357,6 +390,7 @@ async fn main() -> Result<()> {
                 hub_addr: hub,
                 json,
                 strict,
+                redact,
             })?;
         }
         Commands::InstallMcp {

@@ -165,6 +165,8 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/checkout@v4
         with:
@@ -174,6 +176,21 @@ jobs:
         with:
           path: dist
           merge-multiple: true
+      - name: Enforce release size budgets
+        shell: bash
+        run: |
+          chmod +x scripts/check-size-budget.sh
+          ./scripts/check-size-budget.sh \
+            "praxlink.exe (Windows x86_64):dist/praxlink.exe:24.0" \
+            "praxlink-linux.tar.gz (Linux x86_64):dist/praxlink-linux.tar.gz:12.5" \
+            "praxlink-macos.tar.gz (macOS arm64):dist/praxlink-macos.tar.gz:9.5" \
+            "praxlink.apk (Android Release):dist/praxlink.apk:6.0" \
+            "tsbridge-android-arm64:dist/tsbridge-android-arm64:25.0" \
+            "tsbridge-linux-amd64:dist/tsbridge-linux-amd64:25.0" \
+            "tsbridge-linux-arm64:dist/tsbridge-linux-arm64:25.0" \
+            "tsbridge-windows-amd64.exe:dist/tsbridge-windows-amd64.exe:25.0" \
+            "tsbridge-macos-arm64:dist/tsbridge-macos-arm64:25.0" \
+            "tsbridge-macos-amd64:dist/tsbridge-macos-amd64:25.0"
       - name: Generate SHA256SUMS and structured Release Body
         shell: bash
         run: |
@@ -297,7 +314,8 @@ jobs:
             echo ""
             echo '```bash'
             echo "sha256sum -c SHA256SUMS.txt"
-            echo "praxlink doctor"
+            echo "gh attestation verify praxlink-linux.tar.gz --repo ${REPO}"
+            echo "praxlink doctor --redact"
             echo "praxlink install-mcp --target cursor --dry-run"
             echo '```'
             echo ""
@@ -306,6 +324,16 @@ jobs:
 
           cat RELEASE_BODY.md
           ls -lh dist/
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            dist/praxlink.exe
+            dist/praxlink-linux.tar.gz
+            dist/praxlink-macos.tar.gz
+            dist/praxlink.apk
+            dist/SHA256SUMS.txt
+            dist/tsbridge-*
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:

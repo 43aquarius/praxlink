@@ -26,8 +26,18 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - name: Run Rust unit tests
         run: |
-          cargo test -p fd-core -p fd-tools-desktop -p fd-hub
+          cargo test -p fd-core -p fd-tools-desktop -p fd-hub -p fd-runner -p praxlink-cli
           cargo check -p praxlink-cli
+      - name: Build release CLI & enforce Linux size budget
+        env:
+          ALLOW_SIZE_BUMP: ${{ contains(github.event.pull_request.labels.*.name, 'allow-size-bump') }}
+        run: |
+          cargo build --release -p praxlink-cli
+          tar -czf praxlink-linux.tar.gz -C target/release praxlink
+          chmod +x scripts/check-size-budget.sh
+          ./scripts/check-size-budget.sh \
+            "praxlink (Linux x86_64 ELF):target/release/praxlink:28.0" \
+            "praxlink-linux.tar.gz:praxlink-linux.tar.gz:12.5"
 
   android-build:
     runs-on: ubuntu-latest
@@ -40,11 +50,17 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.7"
-      - name: Assemble Android Debug & Release APK
+      - name: Assemble Android Release APK
         working-directory: apps/android-node
         run: gradle assembleRelease --no-daemon
-      - name: Print APK size
-        run: ls -lh apps/android-node/app/build/outputs/apk/release/app-release*.apk
+      - name: Enforce Android APK size budget
+        env:
+          ALLOW_SIZE_BUMP: ${{ contains(github.event.pull_request.labels.*.name, 'allow-size-bump') }}
+        run: |
+          ls -lh apps/android-node/app/build/outputs/apk/release/app-release*.apk
+          chmod +x scripts/check-size-budget.sh
+          ./scripts/check-size-budget.sh \
+            "praxlink.apk (Android Release):apps/android-node/app/build/outputs/apk/release/app-release.apk:6.0"
 
   tsbridge-build:
     runs-on: ubuntu-latest
@@ -62,3 +78,13 @@ jobs:
           CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o tsbridge-windows-amd64.exe .
           CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o tsbridge-macos-arm64 .
           ls -lh tsbridge-*
+      - name: Enforce tsbridge addon size budget
+        env:
+          ALLOW_SIZE_BUMP: ${{ contains(github.event.pull_request.labels.*.name, 'allow-size-bump') }}
+        run: |
+          chmod +x scripts/check-size-budget.sh
+          ./scripts/check-size-budget.sh \
+            "tsbridge-android-arm64:apps/tsbridge/tsbridge-android-arm64:25.0" \
+            "tsbridge-linux-amd64:apps/tsbridge/tsbridge-linux-amd64:25.0" \
+            "tsbridge-windows-amd64.exe:apps/tsbridge/tsbridge-windows-amd64.exe:25.0" \
+            "tsbridge-macos-arm64:apps/tsbridge/tsbridge-macos-arm64:25.0"

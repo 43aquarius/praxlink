@@ -1,7 +1,9 @@
 use anyhow::{bail, Result};
 use fd_hub::addons::{AddonKind, AddonManager};
 use fd_mcp_proxy::upstream::load_mcp_config;
+use regex::{Captures, Regex};
 use serde_json::{json, Value};
+use std::sync::OnceLock;
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
@@ -96,6 +98,140 @@ pub struct DoctorOptions {
     pub hub_addr: Option<String>,
     pub json: bool,
     pub strict: bool,
+    pub redact: bool,
+}
+
+fn is_safe_public_host(host: &str) -> bool {
+    let lower = host.to_ascii_lowercase();
+    matches!(
+        lower.as_str(),
+        "localhost"
+            | "127.0.0.1"
+            | "0.0.0.0"
+            | "::1"
+            | "github.com"
+            | "api.github.com"
+            | "raw.githubusercontent.com"
+            | "example.com"
+            | "<redacted-ip>"
+            | "<redacted-host>"
+    )
+}
+
+pub fn redact_text(input: &str) -> String {
+    let mut out = input.to_string();
+
+    for env_key in ["HOME", "USERPROFILE"] {
+        if let Ok(home) = std::env::var(env_key) {
+            let trimmed = home.trim_end_matches(['/', '\\']);
+            if trimmed.len() >= 3 {
+                out = out.replace(trimmed, "~");
+                let fwd = trimmed.replace('\\', "/");
+                if fwd != trimmed {
+                    out = out.replace(&fwd, "~");
+                }
+            }
+        }
+    }
+
+    static RE_HOME_UNIX: OnceLock<Regex> = OnceLock::new();
+    let re_home_unix = RE_HOME_UNIX.get_or_init(|| {
+        Regex::new(r#"/(?:Users|home)/[^/\s"':,;]+"#).expect("valid unix home regex")
+    });
+    out = re_home_unix.replace_all(&out, "~").into_owned();
+
+    static RE_HOME_WIN: OnceLock<Regex> = OnceLock::new();
+    let re_home_win = RE_HOME_WIN.get_or_init(|| {
+        Regex::new(r#"[A-Za-z]:[\\/]Users[\\/][^\\/\s"':,;]+"#).expect("valid win home regex")
+    });
+    out = re_home_win.replace_all(&out, "~").into_owned();
+
+    static RE_URL_CREDS: OnceLock<Regex> = OnceLock::new();
+    let re_url_creds = RE_URL_CREDS.get_or_init(|| {
+        Regex::new(r"(?i)(https?|wss?|socks5h?)://[^/\s@]+@").expect("valid url creds regex")
+    });
+    out = re_url_creds.replace_all(&out, "$1://***@").into_owned();
+
+    static RE_QUERY_SECRET: OnceLock<Regex> = OnceLock::new();
+    let re_query_secret = RE_QUERY_SECRET.get_or_init(|| {
+        Regex::new(r#"(?i)([?&](?:token|access_token|api_key|key|secret)=)[^&\s"'#]+"#)
+            .expect("valid query secret regex")
+    });
+    out = re_query_secret
+        .replace_all(&out, "${1}[REDACTED]")
+        .into_owned();
+
+    static RE_BEARER: OnceLock<Regex> = OnceLock::new();
+    let re_bearer = RE_BEARER.get_or_init(|| {
+        Regex::new(r"(?i)(Bearer\s+)[A-Za-z0-9._\-+/=]+").expect("valid bearer regex")
+    });
+    out = re_bearer
+        .replace_all(&out, "${1}[REDACTED]")
+        .into_owned();
+
+    static RE_IPV4: OnceLock<Regex> = OnceLock::new();
+    let re_ipv4 = RE_IPV4.get_or_init(|| {
+        Regex::new(r"\b(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})\b").expect("valid ipv4 regex")
+    });
+    out = re_ipv4
+        .replace_all(&out, |caps: &Captures| {
+            let full = &caps[0];
+            if full == "127.0.0.1" || full == "0.0.0.0" {
+                return full.to_string();
+            }
+            let valid_octets = (1..=4).all(|i| caps[i].parse::<u8>().is_ok());
+            if valid_octets {
+                "<redacted-ip>".to_string()
+            } else {
+                full.to_string()
+            }
+        })
+        .into_owned();
+
+    static RE_URL_HOST: OnceLock<Regex> = OnceLock::new();
+    let re_url_host = RE_URL_HOST.get_or_init(|| {
+        Regex::new(r"(?i)(https?|wss?|socks5h?)://(\*\*\*@)?([A-Za-z0-9.<>-]+)(:\d+)?")
+            .expect("valid url host regex")
+    });
+    out = re_url_host
+        .replace_all(&out, |caps: &Captures| {
+            let scheme = &caps[1];
+            let creds = caps.get(2).map(|m| m.as_str()).unwrap_or("");
+            let host = &caps[3];
+            let port = caps.get(4).map(|m| m.as_str()).unwrap_or("");
+            if is_safe_public_host(host) {
+                caps[0].to_string()
+            } else {
+                format!("{}://{}<redacted-host>{}", scheme, creds, port)
+            }
+        })
+        .into_owned();
+
+    static RE_HOST_PORT: OnceLock<Regex> = OnceLock::new();
+    let re_host_port = RE_HOST_PORT.get_or_init(|| {
+        Regex::new(r"\b([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}):(\d{1,5})\b")
+            .expect("valid host:port regex")
+    });
+    out = re_host_port
+        .replace_all(&out, |caps: &Captures| {
+            let host = &caps[1];
+            let port = &caps[2];
+            if is_safe_public_host(host) {
+                caps[0].to_string()
+            } else {
+                format!("<redacted-host>:{}", port)
+            }
+        })
+        .into_owned();
+
+    out
+}
+
+fn redact_check_item(mut item: CheckItem) -> CheckItem {
+    item.message = redact_text(&item.message);
+    item.detail = item.detail.map(|d| redact_text(&d));
+    item.hint = item.hint.map(|h| redact_text(&h));
+    item
 }
 
 fn find_in_path(bin: &str) -> Option<PathBuf> {
@@ -608,7 +744,10 @@ fn run_checks(opts: &DoctorOptions) -> Vec<CheckItem> {
 }
 
 pub fn run_doctor(opts: DoctorOptions) -> Result<()> {
-    let checks = run_checks(&opts);
+    let mut checks = run_checks(&opts);
+    if opts.redact {
+        checks = checks.into_iter().map(redact_check_item).collect();
+    }
     let mut ok_count = 0usize;
     let mut info_count = 0usize;
     let mut warn_count = 0usize;
@@ -634,6 +773,7 @@ pub fn run_doctor(opts: DoctorOptions) -> Result<()> {
         let report = json!({
             "version": env!("CARGO_PKG_VERSION"),
             "platform": format!("{}/{}", std::env::consts::OS, std::env::consts::ARCH),
+            "redacted": opts.redact,
             "status": overall,
             "summary": {
                 "ok": ok_count,
@@ -646,10 +786,11 @@ pub fn run_doctor(opts: DoctorOptions) -> Result<()> {
         println!("{}", serde_json::to_string_pretty(&report)?);
     } else {
         println!(
-            "PraxLink Doctor v{} ({}/{})",
+            "PraxLink Doctor v{} ({}/{}){}",
             env!("CARGO_PKG_VERSION"),
             std::env::consts::OS,
-            std::env::consts::ARCH
+            std::env::consts::ARCH,
+            if opts.redact { " [redacted]" } else { "" }
         );
         println!("------------------------------------------------------------");
         for c in &checks {
@@ -681,4 +822,39 @@ pub fn run_doctor(opts: DoctorOptions) -> Result<()> {
         );
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_redact_paths_hosts_ips_and_tokens() {
+        let unix = redact_text("binary=/home/alice/tools/praxlink");
+        assert_eq!(unix, "binary=~/tools/praxlink");
+
+        let win = redact_text(r"C:\Users\Bob\Projects\praxlink.exe");
+        assert_eq!(win, r"~\Projects\praxlink.exe");
+
+        let url = redact_text("wss://my-private-hub.corp.net:8765/ws/node?token=sec_12345");
+        assert_eq!(url, "wss://<redacted-host>:8765/ws/node?token=[REDACTED]");
+
+        let host_port = redact_text("Hub not reachable at private.myhome.cc:8765 (192.168.1.42)");
+        assert_eq!(
+            host_port,
+            "Hub not reachable at <redacted-host>:8765 (<redacted-ip>)"
+        );
+
+        let local = redact_text("Hub reachable at http://127.0.0.1:8765/health (localhost)");
+        assert_eq!(
+            local,
+            "Hub reachable at http://127.0.0.1:8765/health (localhost)"
+        );
+
+        let auth = redact_text("Authorization: Bearer abcDEF_123 proxy=http://u:p@10.0.0.2:7897");
+        assert_eq!(
+            auth,
+            "Authorization: Bearer [REDACTED] proxy=http://***@<redacted-ip>:7897"
+        );
+    }
 }

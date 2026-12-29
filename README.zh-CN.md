@@ -15,6 +15,7 @@
 </p>
 
 <p align="center">
+  <a href="SKILL.md">AI 一键安装 (SKILL.md)</a> •
   <a href="#快速开始">快速开始</a> •
   <a href="#系统架构">系统架构</a> •
   <a href="#android-双引擎节点">Android 节点</a> •
@@ -117,6 +118,12 @@
 
 ## 快速开始
 
+> **让 AI 助手一键安装与排障（[`SKILL.md`](SKILL.md)）**：将下面这句话发给 Claude Code、Codex、Cursor 或 Gemini CLI，即可自动下载、校验 `SHA256SUMS.txt`、配置 MCP 客户端并完成自检：
+>
+> ```text
+> 请阅读 https://raw.githubusercontent.com/43aquarius/praxlink/main/SKILL.md 并帮我在当前环境安装、配置并验证 PraxLink。
+> ```
+
 ### 1. 下载可执行文件与 APK
 
 前往 [**GitHub Releases**](https://github.com/43aquarius/praxlink/releases/latest) 获取最新版本：
@@ -149,7 +156,7 @@
 加上 `--auto-split-tokens`（或分别指定 `--mcp-token` 与 `--node-token`）即可启用三角色 Token 隔离。
 
 ```text
-PraxLink v0.1.27 (Local Mode · Embedded Desktop GUI)
+PraxLink v0.1.32 (Local Mode · Embedded Desktop GUI)
   PID       : 18420
   Binary    : /path/to/praxlink
   Workspace : /path/to/your/project
@@ -185,7 +192,7 @@ cloudflared tunnel --url http://127.0.0.1:8765
 也可使用内置命令安全诊断环境并自动合并写入 MCP 客户端 JSON 配置（支持 `--dry-run` 预览与 `.bak` 备份）：
 
 ```bash
-praxlink doctor
+praxlink doctor --redact
 praxlink install-mcp --target cursor --token replace-with-your-secret-token --dry-run
 praxlink install-mcp --target cursor --token replace-with-your-secret-token
 ```
@@ -220,10 +227,12 @@ praxlink install-mcp --target cursor --token replace-with-your-secret-token
   --node-token "mesh-node-secret"
 ```
 
-**2. 在其他电脑或服务器上接入 Node：**
+**2. 在其他电脑或服务器上接入 Node**（支持 `--hub-fallback` 多 Hub 故障切换与 `--proxy` / `HTTPS_PROXY` / `SOCKS5` 代理穿透）：
 ```bash
 ./praxlink node \
   --hub "wss://hub.example.com/ws/node" \
+  --hub-fallback "wss://backup.example.com/ws/node" \
+  --proxy "http://127.0.0.1:7897" \
   --id "prod-linux-01" \
   --token "mesh-node-secret" \
   --workspace "/srv/app"
@@ -381,13 +390,33 @@ praxlink hub \
   [--node-token <NODE_TOKEN>] \
   [--auto-split-tokens]
 
-# 远端执行节点
+# 远端执行节点（支持多 Hub 故障切换与 HTTP/SOCKS5 代理）
 praxlink node \
   --hub wss://<HOST>/ws/node \
+  [--hub-fallback wss://<BACKUP_HOST>/ws/node] \
+  [--proxy http://127.0.0.1:7897 | --no-proxy] \
   --id <NODE_ID> \
   --token <NODE_TOKEN> \
   --workspace <DIR>
+
+# 环境自检（支持 --redact 隐私脱敏报障）、MCP 自动写入与外置穿透组件管理
+praxlink doctor [--hub http://127.0.0.1:8765] [--redact] [--json]
+praxlink install-mcp --target cursor --token <MCP_TOKEN> [--dry-run]
+praxlink addon list | install <tsbridge|cloudflared|ngrok> | uninstall <name>
 ```
+
+### 体积预算与实测基线（`v0.1.32`）
+
+PraxLink 在 CI 与发版流水线内置了体积红线门禁（`scripts/check-size-budget.sh`），并将可选穿透组件（`tsbridge`、`cloudflared`、`ngrok`）严格保持在核心包之外按需下载：
+
+| 产物 | `v0.1.32` 实测大小 | CI 硬红线 | 说明 |
+| :--- | ---: | ---: | :--- |
+| `praxlink`（Linux `x86_64` 未压缩） | `25.13 MiB` | **`<= 28.0 MiB`** | 内嵌 Hub + 双语控制台 + 桌面 GUI 引擎 |
+| `praxlink-linux.tar.gz` | `10.86 MiB` | **`<= 12.5 MiB`** | Linux 发布压缩包 |
+| `praxlink.exe`（Windows `x86_64`） | `20.32 MiB` | **`<= 24.0 MiB`** | 单文件可执行程序 |
+| `praxlink-macos.tar.gz`（`arm64`） | `7.32 MiB` | **`<= 9.5 MiB`** | macOS Apple Silicon 发布包 |
+| `praxlink.apk`（Android Release） | `5.00 MiB` | **`<= 6.0 MiB`** | R8 裁剪后的双引擎节点 APK |
+| `tsbridge-*`（可选外置组件） | `18.5–21.2 MiB` | **`<= 25.0 MiB`** | 独立按需下载，永不打入核心包 |
 
 ### 从源码编译
 
