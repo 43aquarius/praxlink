@@ -21,6 +21,7 @@ import android.widget.EditText
 import android.widget.RadioGroup
 import android.widget.TextView
 import android.widget.Toast
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.app.AppCompatDelegate
@@ -36,10 +37,13 @@ import com.forgedock.node.local.AddonManager
 import com.forgedock.node.local.AddonStatus
 import com.forgedock.node.local.StandaloneServerService
 import com.forgedock.node.mesh.MeshClientService
+import com.forgedock.node.pairing.PairingClient
+import com.forgedock.node.pairing.QrPairActivity
 import com.forgedock.node.shizuku.ShizukuManager
 import com.forgedock.node.update.AppUpdater
 import com.forgedock.node.update.UpdateInfo
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
@@ -66,6 +70,18 @@ class MainActivity : AppCompatActivity() {
     private lateinit var cbAllowLanTs: CheckBox
     private lateinit var btnToggleLocalMcp: Button
     private var updateInProgress = false
+    private var pairingInProgress = false
+
+    private val qrScanLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == RESULT_OK) {
+            val qrText = result.data?.getStringExtra(QrPairActivity.EXTRA_QR_TEXT)
+            if (!qrText.isNullOrBlank()) {
+                handlePairingUri(qrText)
+            }
+        }
+    }
 
     private val shizukuPermListener = Shizuku.OnRequestPermissionResultListener { _, _ ->
         refreshEngineStatus()
@@ -108,6 +124,9 @@ class MainActivity : AppCompatActivity() {
         btnCheckUpdate.text = getString(R.string.btn_check_update_ver, BuildConfig.VERSION_NAME)
         btnCheckUpdate.setOnClickListener { checkForAppUpdate() }
         findViewById<Button>(R.id.btnSwitchLang).setOnClickListener { toggleLanguage() }
+        findViewById<Button>(R.id.btnScanQr).setOnClickListener {
+            qrScanLauncher.launch(Intent(this, QrPairActivity::class.java))
+        }
 
         val cfg = NodeConfig.load(this)
         etHubUrl.setText(cfg.hubUrl)
@@ -250,6 +269,75 @@ class MainActivity : AppCompatActivity() {
 
         if (NodeConfig.shouldKeepConnected(this) && !MeshClientService.running.value) {
             MeshClientService.ensureRunning(this, "activity_launch")
+        }
+
+        consumePairingIntent(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        consumePairingIntent(intent)
+    }
+
+    private fun consumePairingIntent(intent: Intent?) {
+        val data = intent?.dataString ?: return
+        if (PairingClient.isPairingUri(data)) {
+            intent.data = null
+            handlePairingUri(data)
+        }
+    }
+
+    private fun handlePairingUri(rawUri: String) {
+        if (pairingInProgress) return
+        if (!PairingClient.isPairingUri(rawUri)) {
+            Toast.makeText(this, getString(R.string.qr_not_praxlink), Toast.LENGTH_SHORT).show()
+            return
+        }
+        pairingInProgress = true
+        Toast.makeText(this, getString(R.string.toast_pairing_claiming), Toast.LENGTH_SHORT).show()
+        val existingId = etNodeId.text.toString().trim()
+        lifecycleScope.launch {
+            try {
+                val res = withContext(Dispatchers.IO) {
+                    PairingClient.claim(rawUri, existingId)
+                }
+                res.onSuccess { claimed ->
+                    etHubUrl.setText(claimed.hubWsUrl)
+                    if (claimed.nodeId.isNotBlank()) {
+                        etNodeId.setText(claimed.nodeId)
+                    }
+                    etToken.setText(claimed.nodeToken)
+                    saveCurrentSettings(savePin = false)
+                    findViewById<TextView>(R.id.tabHub).performClick()
+
+                    if (MeshClientService.running.value) {
+                        startService(
+                            Intent(this@MainActivity, MeshClientService::class.java)
+                                .setAction(MeshClientService.ACTION_STOP)
+                        )
+                        delay(300)
+                    }
+                    val startIntent = Intent(this@MainActivity, MeshClientService::class.java)
+                        .setAction(MeshClientService.ACTION_START)
+                    ContextCompat.startForegroundService(this@MainActivity, startIntent)
+
+                    val msg = if (claimed.trusted) {
+                        getString(R.string.toast_pairing_success_trusted, claimed.nodeId)
+                    } else {
+                        getString(R.string.toast_pairing_success, claimed.nodeId)
+                    }
+                    Toast.makeText(this@MainActivity, msg, Toast.LENGTH_LONG).show()
+                }.onFailure { err ->
+                    Toast.makeText(
+                        this@MainActivity,
+                        getString(R.string.toast_pairing_failed, err.message ?: "unknown"),
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+            } finally {
+                pairingInProgress = false
+            }
         }
     }
 

@@ -1,7 +1,10 @@
 export type ApprovalDecision = 'approved_once' | 'approved_session' | 'approved_node' | 'rejected';
 
 export interface ConsoleEvent {
-  type: 'tool_started' | 'tool_finished' | 'approval_requested' | 'job_log' | 'emergency_stop' | 'addon_status' | string;
+  type: 'tool_started' | 'tool_finished' | 'approval_requested' | 'job_log' | 'emergency_stop' | 'addon_status' | 'pairing_claimed' | string;
+  code_prefix?: string;
+  device_model?: string;
+  trusted?: boolean;
   active?: boolean;
   reason?: string;
   killed_jobs?: number;
@@ -154,4 +157,32 @@ export interface AddonSnapshot {
     ts_funnel_enabled: boolean;
   };
   addons: AddonItem[];
+}
+
+export interface HubCandidate {
+  label: string;
+  ws_url: string;
+  kind: 'host' | 'tunnel' | 'lan' | 'loopback' | string;
+}
+
+export interface PairingTicketResponse {
+  ok: boolean;
+  error?: string;
+  code: string;
+  code_prefix: string;
+  ttl_sec: number;
+  expires_at_ms: number;
+  hub_ws_url: string;
+  hub_http_url: string;
+  qr_uri: string;
+  node_id: string | null;
+  trust_node: boolean;
+  candidates: HubCandidate[];
+}
+
+export interface PairingClaimedInfo {
+  code_prefix: string;
+  node_id: string;
+  device_model: string;
+  trusted: boolean;
 }

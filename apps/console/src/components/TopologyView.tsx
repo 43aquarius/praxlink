@@ -1,9 +1,11 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useI18n } from '../i18n';
+import { PairingModal } from './PairingModal';
 import type {
   DockerContainer,
   NodeInfo,
   NodeInvokeResult,
+  PairingClaimedInfo,
   ProcessEntry,
   SysInfo,
   WindowEntry,
@@ -17,6 +19,7 @@ interface TopologyViewProps {
   pendingCount: number;
   onToggleNodeTrust: (nodeId: string, trusted: boolean) => Promise<void>;
   onOpenApprovals: () => void;
+  lastPairingClaimed?: PairingClaimedInfo | null;
 }
 
 function normalizeWindows(raw: unknown): WindowEntry[] {
@@ -82,6 +85,7 @@ export const TopologyView: React.FC<TopologyViewProps> = ({
   pendingCount,
   onToggleNodeTrust,
   onOpenApprovals,
+  lastPairingClaimed = null,
 }) => {
   const { t } = useI18n();
   const [nodes, setNodes] = useState<NodeInfo[]>([]);
@@ -90,6 +94,7 @@ export const TopologyView: React.FC<TopologyViewProps> = ({
   const [checkedNodes, setCheckedNodes] = useState<string[]>(['local']);
   const [subTab, setSubTab] = useState<SubTab>('telemetry');
   const [loading, setLoading] = useState(false);
+  const [pairOpen, setPairOpen] = useState(false);
 
   const [shellCmd, setShellCmd] = useState('');
   const [shellRunning, setShellRunning] = useState(false);
@@ -566,6 +571,9 @@ export const TopologyView: React.FC<TopologyViewProps> = ({
           </button>
           <button className="btn" onClick={() => setCheckedNodes([])}>
             {t('clearBtn')}
+          </button>
+          <button className="btn btn-accent" onClick={() => setPairOpen(true)}>
+            {t('pairAndroidBtn')}
           </button>
           <button className="btn btn-primary" onClick={loadFleet} disabled={loading}>
             {loading ? t('refreshing') : t('refreshFleet')}
@@ -1247,6 +1255,14 @@ export const TopologyView: React.FC<TopologyViewProps> = ({
           </div>
         )}
       </div>
+      <PairingModal
+        open={pairOpen}
+        onClose={() => setPairOpen(false)}
+        lastClaimed={lastPairingClaimed}
+        onPairedSuccess={() => {
+          window.setTimeout(() => void loadFleet(), 800);
+        }}
+      />
     </div>
   );
 };

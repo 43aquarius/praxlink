@@ -145,6 +145,20 @@
     <string name="toast_battery_already_ignored">PraxLink 已在电池优化白名单中</string>
     <string name="toast_open_settings_failed">当前设备无法直接打开该系统设置页</string>
     <string name="toast_invalid_hub_url">Hub 地址需以 ws:// 或 wss:// 开头</string>
+    <!-- QR Code Pairing -->
+    <string name="btn_scan_qr">扫码配对</string>
+    <string name="qr_scan_title">扫描 Hub 配对二维码</string>
+    <string name="qr_scan_hint">对准 PraxLink Web 控制台中的配对二维码</string>
+    <string name="qr_camera_denied">未授予相机权限，可使用下方「粘贴配对链接」或系统相机扫码。</string>
+    <string name="qr_camera_unavailable">无法打开相机，请使用下方「粘贴配对链接」。</string>
+    <string name="qr_not_praxlink">不是有效的 PraxLink 配对二维码</string>
+    <string name="btn_paste_pair_uri">粘贴配对链接</string>
+    <string name="qr_paste_hint">praxlink://pair?hub=...&amp;code=...</string>
+    <string name="btn_pair_now">立即配对</string>
+    <string name="toast_pairing_claiming">正在兑换一次性配对凭证...</string>
+    <string name="toast_pairing_success">配对成功（%1$s），正在连接 Hub...</string>
+    <string name="toast_pairing_success_trusted">配对成功（%1$s · 已设为 L2 信任节点），正在连接...</string>
+    <string name="toast_pairing_failed">配对失败：%1$s</string>
 </resources>
 
 

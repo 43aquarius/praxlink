@@ -571,6 +571,7 @@ async fn start_hub(
         killswitch: Arc::new(fd_hub::KillSwitch::default()),
         desktop_locks: Arc::new(fd_hub::DesktopActingLocks::default()),
         addons: addons.clone(),
+        pairing: fd_hub::pairing::PairingManager::default(),
     };
 
     let app = build_router(state);

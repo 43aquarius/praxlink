@@ -145,6 +145,20 @@
     <string name="toast_battery_already_ignored">Battery optimization is already disabled for PraxLink</string>
     <string name="toast_open_settings_failed">Unable to open system settings on this device</string>
     <string name="toast_invalid_hub_url">Hub URL must start with ws:// or wss://</string>
+    <!-- QR Code Pairing -->
+    <string name="btn_scan_qr">Scan QR</string>
+    <string name="qr_scan_title">Scan Hub Pairing QR</string>
+    <string name="qr_scan_hint">Point camera at the QR code in PraxLink Web Console</string>
+    <string name="qr_camera_denied">Camera permission denied. Use Paste URI below or scan via system camera.</string>
+    <string name="qr_camera_unavailable">Camera unavailable. Use Paste URI below.</string>
+    <string name="qr_not_praxlink">Not a valid PraxLink pairing QR code</string>
+    <string name="btn_paste_pair_uri">Paste Pairing URI</string>
+    <string name="qr_paste_hint">praxlink://pair?hub=...&amp;code=...</string>
+    <string name="btn_pair_now">Pair</string>
+    <string name="toast_pairing_claiming">Exchanging one-time pairing ticket...</string>
+    <string name="toast_pairing_success">Paired as %1$s and connecting...</string>
+    <string name="toast_pairing_success_trusted">Paired as %1$s (L2 trusted) and connecting...</string>
+    <string name="toast_pairing_failed">Pairing failed: %1$s</string>
 </resources>
 
 

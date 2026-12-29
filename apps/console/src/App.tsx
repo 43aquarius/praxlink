@@ -4,7 +4,7 @@ import { DiffViewer } from './components/DiffViewer';
 import { TopologyView } from './components/TopologyView';
 import { TunnelsView } from './components/TunnelsView';
 import { useI18n } from './i18n';
-import type { ApprovalDecision, ConsoleEvent, JobInfo, NodeInfo, PendingApproval } from './types';
+import type { ApprovalDecision, ConsoleEvent, JobInfo, NodeInfo, PairingClaimedInfo, PendingApproval } from './types';
 
 type Tab = 'stream' | 'topology' | 'diff' | 'approvals' | 'tunnels';
 
@@ -26,6 +26,7 @@ export const App: React.FC = () => {
   const [emergencyStopped, setEmergencyStopped] = useState<boolean>(false);
   const [emergencyReason, setEmergencyReason] = useState<string>('');
   const [addonSignal, setAddonSignal] = useState<number>(0);
+  const [lastPairingClaimed, setLastPairingClaimed] = useState<PairingClaimedInfo | null>(null);
   const eventSeqRef = useRef<number>(0);
   const jobsTimerRef = useRef<number | null>(null);
   const nodesTimerRef = useRef<number | null>(null);
@@ -138,6 +139,16 @@ export const App: React.FC = () => {
         }
         if (d.type === 'addon_status') {
           setAddonSignal((n) => n + 1);
+        }
+        if (d.type === 'pairing_claimed') {
+          setLastPairingClaimed({
+            code_prefix: d.code_prefix || '',
+            node_id: d.node_id || '',
+            device_model: d.device_model || '',
+            trusted: Boolean(d.trusted),
+          });
+          scheduleNodesRefresh();
+          schedulePendingRefresh();
         }
       } catch {
         // ignore malformed event
@@ -550,6 +561,7 @@ export const App: React.FC = () => {
             pendingCount={pending.length}
             onToggleNodeTrust={handleToggleNodeTrust}
             onOpenApprovals={() => setTab('approvals')}
+            lastPairingClaimed={lastPairingClaimed}
           />
         )}
         {tab === 'diff' && <DiffViewer nodes={nodes} />}

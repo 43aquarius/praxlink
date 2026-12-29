@@ -51,6 +51,12 @@ pub enum ConsoleEvent {
         state: String,
         detail: String,
     },
+    PairingClaimed {
+        code_prefix: String,
+        node_id: String,
+        device_model: String,
+        trusted: bool,
+    },
 }
 
 pub async fn handle_sse_events(

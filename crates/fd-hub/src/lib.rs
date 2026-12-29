@@ -2,6 +2,7 @@ pub mod addons;
 pub mod approval;
 pub mod events;
 pub mod mesh;
+pub mod pairing;
 
 use axum::{
     extract::{Path, Query, Request, State},
@@ -197,6 +198,7 @@ pub struct HubState {
     pub killswitch: Arc<KillSwitch>,
     pub desktop_locks: Arc<DesktopActingLocks>,
     pub addons: addons::AddonManager,
+    pub pairing: pairing::PairingManager,
 }
 
 fn is_loopback_host(host: &str) -> bool {
@@ -312,6 +314,7 @@ pub fn build_router(state: HubState) -> Router {
         .route("/api/addons/{id}/start", post(addons::handle_start_addon))
         .route("/api/addons/{id}/stop", post(addons::handle_stop_addon))
         .route("/api/addons/{id}/uninstall", post(addons::handle_uninstall_addon))
+        .route("/api/pairing/create", post(pairing::handle_create_pairing))
         .route_layer(middleware::from_fn_with_state(
             state.clone(),
             require_local_or_bearer,
@@ -354,6 +357,7 @@ pub fn build_router(state: HubState) -> Router {
                 .delete(handle_mcp_delete),
         )
         .route("/ws/node", get(mesh::handle_node_ws))
+        .route("/api/pairing/claim", post(pairing::handle_claim_pairing))
         .merge(api_routes)
         .fallback(serve_console_asset)
         .layer(cors)
@@ -1523,6 +1527,7 @@ mod tests {
             killswitch: Arc::new(KillSwitch::default()),
             desktop_locks: Arc::new(DesktopActingLocks::default()),
             addons: addons::AddonManager::default(),
+            pairing: pairing::PairingManager::default(),
         };
         let app = build_router(state.clone());
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -2024,5 +2029,62 @@ OPENAI_API_KEY=sk-proj-1234567890abcdefghijklmnop
         assert_eq!(resp2["trusted"], false);
         assert!(state.storage.list_trusted_nodes().await.unwrap().is_empty());
         let _ = std::fs::remove_dir_all(&ws);
+    }
+
+    #[tokio::test]
+    async fn pairing_create_and_claim_flow() {
+        let auth = AuthTokens {
+            admin_token: "adm_secret_1".to_string(),
+            mcp_token: "mcp_secret_1".to_string(),
+            node_token: "node_secret_1".to_string(),
+        };
+        let (base, ws, state) = spawn_test_hub_with_auth(auth).await;
+        let client = reqwest::Client::new();
+
+        let create_resp = client
+            .post(format!("{}/api/pairing/create", base))
+            .bearer_auth("adm_secret_1")
+            .json(&json!({
+                "hub_url": "https://myhub.local",
+                "node_id": "android-k70",
+                "trust_node": true,
+                "ttl_sec": 120
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(create_resp.status(), 200);
+        let created: Value = create_resp.json().await.unwrap();
+        assert_eq!(created["ok"], true);
+        assert_eq!(created["hub_ws_url"], "wss://myhub.local/ws/node");
+        let code = created["code"].as_str().unwrap().to_string();
+        assert!(created["qr_uri"].as_str().unwrap().starts_with("praxlink://pair?"));
+
+        let claim_resp = client
+            .post(format!("{}/api/pairing/claim", base))
+            .json(&json!({
+                "code": code,
+                "device_model": "23113RKC6C"
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(claim_resp.status(), 200);
+        let claimed: Value = claim_resp.json().await.unwrap();
+        assert_eq!(claimed["ok"], true);
+        assert_eq!(claimed["node_token"], "node_secret_1");
+        assert_eq!(claimed["node_id"], "android-k70");
+        assert_eq!(claimed["trusted"], true);
+        assert!(state.approvals.is_node_trusted("android-k70").await);
+
+        let replay = client
+            .post(format!("{}/api/pairing/claim", base))
+            .json(&json!({ "code": code }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(replay.status(), 401);
+
+        let _ = std::fs::remove_dir_all(ws);
     }
 }
