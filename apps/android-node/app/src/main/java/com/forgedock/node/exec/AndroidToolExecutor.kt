@@ -2324,8 +2324,9 @@ class AndroidToolExecutor(private val context: Context) {
         var fallbackUsed: String? = null
         if (!settle.skipped && settle.effectVerified == false && !settle.eventSeen && count == 1 && !info.inWebView && engine != "accessibility_action") {
             val fbUptime = SystemClock.uptimeMillis()
-            val clickedAction = if (matchedBackend.engine == ENGINE_SHIZUKU_UIAUTO && matchedBackend.shizuku != null) {
-                runCatching { matchedBackend.shizuku.uiPerformActionClickRef(refId) }.getOrDefault(false)
+            val matchedShizuku = matchedBackend.shizuku
+            val clickedAction = if (matchedBackend.engine == ENGINE_SHIZUKU_UIAUTO && matchedShizuku != null) {
+                runCatching { matchedShizuku.uiPerformActionClickRef(refId) }.getOrDefault(false)
             } else {
                 matchedBackend.a11y?.performActionClickRef(refId) == true
             }
