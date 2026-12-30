@@ -39,6 +39,15 @@ jobs:
             "praxlink (Linux x86_64 ELF):target/release/praxlink:28.0" \
             "praxlink-linux.tar.gz:praxlink-linux.tar.gz:12.5"
 
+  windows-check:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Run Windows Rust unit tests & compile check
+        run: |
+          cargo test -p fd-core -p fd-tools-desktop -p fd-runner
+
   android-build:
     runs-on: ubuntu-latest
     steps:

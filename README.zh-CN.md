@@ -95,7 +95,7 @@
 
 1. 前往 [GitHub Releases](https://github.com/43aquarius/praxlink/releases/latest) 下载安装 **`praxlink.apk`**。
 2. *（推荐）* 通过无线调试启动 **Shizuku**，并在 PraxLink 中点击 **授权 Shizuku**。
-3. 填写 Hub WebSocket 地址（`wss://<你的域名>/ws/node`）、节点 ID（如 `android-phone`）与 `--node-token`，选择 **自动模式**，点击 **连接 Hub** 即可。
+3. **扫码一键配对**：在 Hub 控制台（`/ui`）点击 **扫码配对 Android 节点** 生成一次性 SVG 二维码（基于 `/api/pairing/create` & `/api/pairing/claim` + `praxlink://pair` Deep Link 与内置 Camera2 扫码）；也可手动填写 Hub WebSocket 地址（`wss://<你的域名>/ws/node`）、节点 ID 与 `--node-token`，选择 **自动模式** 并点击 **连接 Hub**。
 
 > **示例指令**：*“调用 `cluster_list_nodes`，在 `android-phone` 上用 `desktop_batch`（`open_app` + `click_text`）打开目标应用完成签到，用 `desktop_find` 核对结果并汇总。”*
 
@@ -109,7 +109,7 @@
   <img src="docs/images/console-preview.svg" alt="PraxLink Web 运行时控制台预览" width="100%" />
 </div>
 
-- **节点拓扑与运维**：实时查看所有桌面、服务器与 Android 节点的 CPU/内存/磁盘/进程监控；支持单节点或勾选多节点广播执行 Shell、查看桌面窗口、管理 Docker 容器与日志、批量推送通知/打开链接/同步剪贴板。
+- **节点拓扑、扫码配对与运维**：实时查看所有桌面、服务器与 Android 节点的 CPU/内存/磁盘/进程监控；支持 **SVG 二维码一键配对 Android 节点**（一次性短时配对码，可选自动设为信任节点）；支持单节点或勾选多节点广播执行 Shell、查看桌面窗口、管理 Docker 容器与日志、批量推送通知/打开链接/同步剪贴板。
 - **实时调用流**：基于 SSE 展示每次 MCP 工具调用、耗时、风险等级、后台任务日志与行内审批卡片。
 - **Git Diff 工作台**：按节点查看工作区未暂存 / 已暂存的左右双栏代码变更。
 - **审批与策略 + 全局急停**：处理 L2 与 Android 敏感屏审批（批准一次 / 本会话放行 / 拒绝）、查看当前 L0/L1/L2 零信任策略，并可点击 **`急停 (Esc×2)`** 或连按两次 `Esc` 立即终止后台任务、拒绝待审批项并冻结所有写操作。
@@ -296,7 +296,7 @@ praxlink install-mcp --target cursor --token replace-with-your-secret-token
 | `desktop_list_apps` | L0 | 列出运行中的桌面应用或 Android 应用 |
 | `desktop_snapshot` | L0 | 采集无障碍树（`@snapshot:eN`），含 `tree_status`、`frame_hash`、`previous_frame` 无变化去重与 `text_limit`/`max_tree_nodes` 资源上限 |
 | `desktop_find` | L0 | 按 text/name/role/value/description/`native_id`/`near_text` 定向搜索控件并返回上下文 |
-| `desktop_screenshot` | L0 | 截取窗口/屏幕 JPEG，支持 0–1000 网格叠加（`grid`）、局部放大裁剪（`crop`）、`include_base64` 与变化门控（`frame_seq`/`diff_score`） |
+| `desktop_screenshot` | L0 | 窗口/显示器截图（`virtual_display=true` 自动路由至 Windows 虚拟屏/副屏或 Android VirtualDisplay；支持 0–1000 坐标、`grid` 网格、`crop` 局部放大、`include_base64` 与变化门控 `frame_seq`/`diff_score`） |
 | `desktop_focus_window` | L1 | 将目标桌面窗口或 Android 应用/屏幕置于前台 |
 | `desktop_click` | L1 | 点击 `@snapshot:eN` 控件（支持 `kind`: `click`/`double_click`/`right_click`/`triple_click`/`hover`/`focus`），内置禁用态预检与敏感守卫、`return_snapshot`/`return_screenshot` 及 `settle_ms` |
 | `desktop_type` | L1 | 向 `@snapshot:eN` 控件输入文本，支持 600ms 写后读回校验（`verify_readback`，密码框自动跳过）与单轮操作后观测 |
@@ -308,7 +308,7 @@ praxlink install-mcp --target cursor --token replace-with-your-secret-token
 | `desktop_wait_for` | L0 | 指数退避轮询界面树，直到 `until_text` 出现、`until_gone` 消失或 `until_frame_changed` |
 | `desktop_batch` | L1 | 单轮批量执行最多 12 个确定性步骤（涵盖点击变体、`set_value`/`clear`/`select`/`check`/`uncheck`/`toggle`/`expand`/`collapse`/`scroll_to`、输入、断言、`extract`、`repeat_until`），支持 `if_text` 条件执行、防卡死/防兜圈熔断与 `dry_run` |
 | `desktop_control` | L0/L1 | 按 `@snapshot:eN` 读取属性（`get` — L0，密码值自动脱敏）或操作控件（`set_value` 含读回校验、`clear`/`select`/`check`/`uncheck`/`toggle`/`expand`/`collapse`/`scroll_to` — L1） |
-| `desktop_window` | L0/L1 | 查看显示器/窗口表面（`list_displays`/`list_surfaces` — L0）或管理窗口（`minimize`/`maximize`/`restore`/`move`/`resize` — L1） |
+| `desktop_window` | L0/L1/L2 | 查看显示器/窗口表面与 Windows 虚拟屏状态（`list_displays`/`list_surfaces`/`vdd_status` — L0）、管理或跨屏迁移窗口（`minimize`/`maximize`/`restore`/`move`/`resize`/`move_to_display` — L1），或通过内置 `pnputil` 启停 Windows 虚拟显示器驱动（`vdd_enable`/`vdd_disable` — L2 人工审批） |
 | `desktop_notifications` | L0/L1 | 列出系统通知（`list` — L0）或触发动作/关闭通知（`action`/`dismiss`/`dismiss_all` — L1，带身份校验） |
 | `desktop_close_app` | L2 | 关闭运行中的桌面或 Android 应用 |
 
@@ -358,7 +358,7 @@ praxlink install-mcp --target cursor --token replace-with-your-secret-token
 ## 安全与治理模型
 
 - **三角色 Token 隔离**：分别使用 `--token`（管理端 `/api/*` 与 `/ui`）、`--mcp-token`（AI 接入 `/mcp`）与 `--node-token`（远端节点 `/ws/node`），或使用 `--auto-split-tokens` 自动拆分。即便远端节点凭证泄露，也无法反调 `/mcp` 或管理接口。
-- **L0 / L1 / L2 风险分级审批**：只读工具自动放行，写操作实时审计，高危操作（如 `fs_delete`、`pc_process_kill`、`desktop_close_app`、`ops_docker_action stop/remove` 及高危 Shell 命令）自动暂停等待控制台人工审批。
+- **L0 / L1 / L2 风险分级审批**：只读工具自动放行，写操作实时审计，高危操作（如 `fs_delete`、`pc_process_kill`、`desktop_close_app`、`desktop_window (vdd_enable/vdd_disable)`、`ops_docker_action stop/remove` 及高危 Shell 命令）自动暂停等待控制台人工审批。
 - **Android 敏感屏护栏（SensitiveScreenGuard）**：默认 Fail-Closed 检查敏感页面与坐标命中控件（`hitTestNode`），只有经 Hub 人工点击 **`ApprovedOnce`** 签发的单次令牌才能放行，AI 客户端无法自行绕过。
 - **全局急停（`E-STOP` / `Esc×2`）**：立即终止所有运行中的后台任务、拒绝所有待审批请求，并阻断后续一切 L1/L2 变更操作直至人工恢复。
 - **工作区路径沙箱与 SQLite WAL 审计**：`fs_*` 全链路规范化路径防逃逸；所有调用、审批决定与任务事件均持久化到 `.praxlink/praxlink.db`。

@@ -95,7 +95,7 @@ PraxLink extends the same MCP toolset to real Android smartphones via **`praxlin
 
 1. Install **`praxlink.apk`** from [GitHub Releases](https://github.com/43aquarius/praxlink/releases/latest).
 2. *(Recommended)* Start **Shizuku** via Android Wireless Debugging and tap **Authorize Shizuku** in PraxLink.
-3. Fill in your Hub WebSocket URL (`wss://<your-hub>/ws/node`), Node ID (e.g. `android-phone`), and `--node-token`, choose an engine mode (**Auto** recommended), and tap **Connect to Hub**.
+3. **Scan QR Code** generated in Hub Web Console (`/ui` → **Pair Android Node**, backed by single-use `/api/pairing/create` & `/api/pairing/claim` + `praxlink://pair` deep link + Camera2 scanner) — or manually enter your Hub WebSocket URL (`wss://<your-hub>/ws/node`), Node ID, and `--node-token`, select **Auto**, and tap **Connect to Hub**.
 
 > **Example AI Prompt**: *"Call `cluster_list_nodes`, open the app on `android-phone` using `desktop_batch` (`open_app` + `click_text`), verify the page with `desktop_find`, and summarize the result."*
 
@@ -109,7 +109,7 @@ Open `http://127.0.0.1:8765/ui` (or your Hub URL `/ui`) to monitor and govern al
   <img src="docs/images/console-preview.svg" alt="PraxLink Web Runtime Console" width="100%" />
 </div>
 
-- **Node Topology & Ops**: Live CPU/RAM/disk/process telemetry across all desktop, server, and Android nodes; single-node or multi-node broadcast shell; desktop window listing; Docker container controls & logs; quick notifications/URL open/clipboard sync.
+- **Node Topology, QR Pairing & Ops**: Live CPU/RAM/disk/process telemetry across all desktop, server, and Android nodes; one-click **SVG QR Code Android Pairing** (short-lived single-use codes with optional trusted-node onboarding); single-node or multi-node broadcast shell; desktop window listing; Docker container controls & logs; quick notifications/URL open/clipboard sync.
 - **Live Stream**: Real-time SSE feed of every MCP tool invocation, duration, risk tier, background job log, and inline approval card.
 - **Git Diff Workbench**: Side-by-side unstaged/staged diff viewer for any connected node.
 - **Approvals & Policy + E-STOP**: Approve once, allow for session, or reject L2 / SensitiveScreenGuard requests, inspect active L0/L1/L2 rules, or trigger **Emergency Stop (`E-STOP` or press `Esc` twice)** to immediately kill running jobs, reject pending approvals, and block all mutating calls.
@@ -296,7 +296,7 @@ PraxLink ships with **41 native tools** across 5 domains. Risk levels: **L0** (r
 | `desktop_list_apps` | L0 | List running desktop applications or installed/active Android apps |
 | `desktop_snapshot` | L0 | Capture Accessibility Tree (`@snapshot:eN`) with `tree_status`, `frame_hash`, `previous_frame` no-change dedup, and `text_limit` / `max_tree_nodes` resource caps |
 | `desktop_find` | L0 | Targeted element search by text, name, role, value, description, `native_id`, or `near_text` row anchor with context |
-| `desktop_screenshot` | L0 | Capture window/display JPEG with 0–1000 metadata, `grid` overlay, `crop` zoom, `include_base64`, and change-gated `frame_seq`/`diff_score` |
+| `desktop_screenshot` | L0 | Capture window/display JPEG (`virtual_display=true` routes to Windows VDD / secondary monitor or Android VirtualDisplay) with 0–1000 metadata, `grid` overlay, `crop` zoom, `include_base64`, and change-gated `frame_seq`/`diff_score` |
 | `desktop_focus_window` | L1 | Bring a desktop window or Android app/display to the foreground |
 | `desktop_click` | L1 | Click (`click`/`double_click`/`right_click`/`triple_click`/`hover`/`focus` via `kind`) an `@snapshot:eN` ref with preflight disabled-state & guard checks, `return_snapshot`/`return_screenshot`, and `settle_ms` |
 | `desktop_type` | L1 | Type text into an `@snapshot:eN` element with 600ms live readback verification (`verify_readback`, skipped on password fields) and optional 1-turn observation |
@@ -308,7 +308,7 @@ PraxLink ships with **41 native tools** across 5 domains. Risk levels: **L0** (r
 | `desktop_wait_for` | L0 | Poll Accessibility tree with backoff until `until_text`, `until_gone`, or `until_frame_changed` |
 | `desktop_batch` | L1 | Execute up to 12 deterministic steps (`open_app`, `focus_window`, `click`/`double_click`/`right_click`/`triple_click`/`hover`/`focus`, `click_text`, `click_at`, `drag`, `swipe`, `type`, `set_value`/`clear`/`select`/`check`/`uncheck`/`toggle`/`expand`/`collapse`/`scroll_to`, `input_paste`, `press`, `scroll_at`, `wait`, `expect_text`, `expect_gone`, `extract`, `repeat_until`) with `if_text` guards, stall/loop protection, and `dry_run` |
 | `desktop_control` | L0/L1 | Read (`get`: text/value/title/bounds/role/states — L0, auto-redacts password values) or mutate (`set_value` w/ readback, `clear`, `select`, `check`, `uncheck`, `toggle`, `expand`, `collapse`, `scroll_to` — L1) a control by `@snapshot:eN` ref |
-| `desktop_window` | L0/L1 | Inspect displays/surfaces (`list_displays`/`list_surfaces` — L0) or manage windows (`minimize`/`maximize`/`restore`/`move`/`resize` — L1) |
+| `desktop_window` | L0/L1/L2 | Inspect displays/surfaces & Windows VDD (`list_displays`/`list_surfaces`/`vdd_status` — L0), manage or migrate windows (`minimize`/`maximize`/`restore`/`move`/`resize`/`move_to_display` — L1), or toggle Windows virtual display drivers via built-in `pnputil` (`vdd_enable`/`vdd_disable` — L2 HITL) |
 | `desktop_notifications` | L0/L1 | List OS notifications (`list` — L0) or invoke actions / dismiss (`action`/`dismiss`/`dismiss_all` — L1, with identity guard) |
 | `desktop_close_app` | L2 | Close a running desktop or Android application |
 
@@ -358,7 +358,7 @@ PraxLink ships with **41 native tools** across 5 domains. Risk levels: **L0** (r
 ## Security & Governance Model
 
 - **Role-Scoped Token Isolation**: Separate `--token` (Admin `/api/*` & `/ui`), `--mcp-token` (AI `/mcp`), and `--node-token` (Remote Nodes `/ws/node`), or pass `--auto-split-tokens`. Compromised remote nodes can never invoke `/mcp` or `/api/*`.
-- **L0 / L1 / L2 Risk Tiers & HITL**: Read-only tools (`L0`) run immediately; reversible mutations (`L1`) are audited in real time; destructive tools (`L2`, including `fs_delete`, `pc_process_kill`, `desktop_close_app`, `ops_docker_action stop/remove`, and dangerous `shell_exec` regexes) pause for Web Console approval.
+- **L0 / L1 / L2 Risk Tiers & HITL**: Read-only tools (`L0`) run immediately; reversible mutations (`L1`) are audited in real time; high-impact tools (`L2`, including `fs_delete`, `pc_process_kill`, `desktop_close_app`, `desktop_window (vdd_enable/vdd_disable)`, `ops_docker_action stop/remove`, and dangerous `shell_exec` regexes) pause for Web Console approval.
 - **Android SensitiveScreenGuard**: Fail-closed inspection of sensitive Android UI pages & tap targets (`hitTestNode`). Bypass requires a single-use, Hub-issued **`ApprovedOnce`** guard token—cannot be self-approved by the AI client.
 - **Emergency Stop (`E-STOP` / `Esc×2`)**: Instantly kills all running background jobs, rejects all pending approvals, and blocks every L1/L2 call until explicitly resumed.
 - **Workspace Path Jail & SQLite WAL Audit**: All `fs_*` operations canonicalize paths inside `--workspace`; every invocation, approval, and job lifecycle event is logged in `.praxlink/praxlink.db`.

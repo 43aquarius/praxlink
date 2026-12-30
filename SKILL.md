@@ -105,10 +105,18 @@ Runs both the Hub control plane (`/mcp`, `/ui`, `/health`) and an embedded local
    - Pass `--no-proxy` to ignore environment proxy variables and connect directly.
    - Pass repeatable `--hub-fallback` (or comma-separated `PRAXLINK_HUB_FALLBACK`) for automatic 1-second failover if the primary endpoint resets.
 
-### Topology C — Android Dual-Engine Node
+### Topology C — Android Dual-Engine Node (QR Pairing or Manual)
 1. Install `praxlink.apk` (`adb install -r praxlink.apk` or sideload on device).
 2. *(Recommended)* Start **Shizuku** via Android Wireless Debugging and tap **Authorize Shizuku** in PraxLink for stealth UID 2000 input and background `VirtualDisplay` (`screen=1`).
-3. Enter Hub WebSocket URL (`wss://<HUB_HOST>/ws/node`), Node ID, and `--node-token`, select **Auto** mode, and tap **Connect to Hub**.
+3. **Fastest — QR Code Pairing**: Open Hub Web Console (`/ui`) → **Pair Android Node** to generate a single-use SVG QR code / `praxlink://pair?...` deep link (via `/api/pairing/create`), then scan it in PraxLink Android (built-in Camera2 scanner) to auto-fill Hub URL, Node ID, and `--node-token` (optionally marking the node trusted).
+4. **Manual fallback**: Enter Hub WebSocket URL (`wss://<HUB_HOST>/ws/node`), Node ID, and `--node-token`, select **Auto** mode, and tap **Connect to Hub**.
+
+### Windows Virtual Display (VDD) Isolation (Zero Bundled Drivers)
+PraxLink supports background/secondary display workflows on Windows without bundling any kernel driver binaries:
+- **Probe displays & VDD driver (L0)**: Call `desktop_window(action="list_displays")` (returns enriched `is_virtual`, `virtual_candidate`, `recommended_virtual_screen`, and `vdd` summary) or `desktop_window(action="vdd_status")`.
+- **On-demand driver**: If no virtual display driver is installed, install [Virtual-Display-Driver (MTT VDD)](https://github.com/VirtualDrivers/Virtual-Display-Driver) on demand.
+- **Toggle Windows VDD adapter (L2 approval)**: Call `desktop_window(action="vdd_enable")` or `vdd_disable` (uses built-in `pnputil`; strictly whitelists recognized virtual adapters and refuses to touch physical GPUs). If running non-elevated, follow the returned `elevation_command`.
+- **Move windows & capture virtual screen**: Call `desktop_window(action="move_to_display", app="...", virtual_display=true)` (L1; handles negative coordinates and clamps oversized windows), then pass `virtual_display: true` to `desktop_screenshot` or `desktop_batch`.
 
 ### Optional External Tunnel Addons (Zero Bloat Default)
 Only install if the user needs public HTTPS for ChatGPT/Gemini Web or Tailscale connectivity:
@@ -153,6 +161,7 @@ praxlink local --workspace . --token "<ADMIN_TOKEN>" --tunnel cloudflared
 | macOS `desktop_*` tools return empty trees | Terminal / launcher lacks macOS Accessibility permission | Grant Accessibility permission under *System Settings -> Privacy & Security -> Accessibility*, then restart `praxlink`. |
 | Android node disconnects in background (HyperOS / MIUI) | Aggressive battery optimization / killed Accessibility | Disable battery restrictions for both PraxLink and Shizuku, enable Auto-start, lock in Recents, and use **On-demand Accessibility** (auto-heals and turns off after 60s idle). |
 | `browser_navigate_snapshot` fails while Chrome/Edge is open | Default browser profile lock | Pass `auto_launch: true`; PraxLink spawns an isolated debugging profile per port. |
+| Windows `desktop_window(action="vdd_enable")` returns `requires_elevation: true` | `pnputil /enable-device` requires Administrator privilege | Run the returned `Start-Process pnputil -Verb RunAs ...` command once or run the Windows node elevated. |
 
 ---
 
