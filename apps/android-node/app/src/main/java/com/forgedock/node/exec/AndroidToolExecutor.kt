@@ -1287,9 +1287,8 @@ class AndroidToolExecutor(private val context: Context) {
         var lastHash = ""
 
         while (true) {
-            var matched = false
             var matchedSnap: JSONObject? = null
-            if (!untilText.isNullOrBlank()) {
+            val matched = if (!untilText.isNullOrBlank()) {
                 val findArgs = JSONObject().apply {
                     put("text", untilText)
                     put("first", true)
@@ -1297,7 +1296,7 @@ class AndroidToolExecutor(private val context: Context) {
                     if (displayId > 0) put("screen", displayId)
                 }
                 val res = execFindJson(findArgs).first
-                matched = res.optInt("total_matches", 0) > 0
+                res.optInt("total_matches", 0) > 0
             } else if (!untilGone.isNullOrBlank()) {
                 val findArgs = JSONObject().apply {
                     put("text", untilGone)
@@ -1306,7 +1305,7 @@ class AndroidToolExecutor(private val context: Context) {
                     if (displayId > 0) put("screen", displayId)
                 }
                 val res = execFindJson(findArgs).first
-                matched = res.optInt("total_matches", 0) == 0
+                res.optInt("total_matches", 0) == 0
             } else if (!untilFrameChanged.isNullOrBlank()) {
                 val snapArgs = JSONObject().apply {
                     put("max_depth", maxDepth)
@@ -1316,8 +1315,9 @@ class AndroidToolExecutor(private val context: Context) {
                 }
                 val snap = JSONObject(execSnapshot(snapArgs))
                 lastHash = snap.optString("frame_hash", "")
-                matched = lastHash.isNotEmpty() && lastHash != untilFrameChanged
-                if (matched && returnSnapshot) matchedSnap = snap
+                val changed = lastHash.isNotEmpty() && lastHash != untilFrameChanged
+                if (changed && returnSnapshot) matchedSnap = snap
+                changed
             } else {
                 throw IllegalArgumentException("desktop_wait_for requires until_text, until_gone, or until_frame_changed")
             }
