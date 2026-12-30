@@ -1,9 +1,11 @@
 package com.forgedock.node
 
 import com.forgedock.node.exec.HeldDragPlanner
+import com.forgedock.node.exec.NotificationRingBuffer
 import com.forgedock.node.exec.SecretRedactor
 import com.forgedock.node.exec.SettleConfirmPolicy
 import com.forgedock.node.exec.SnapshotGenerationGuard
+import com.forgedock.node.local.MjpegStreamSpec
 import kotlin.math.abs
 
 private fun checkTrue(cond: Boolean, msg: String) {
@@ -209,10 +211,132 @@ private fun testSecretRedactor() {
     SecretRedactor.clear()
 }
 
+private fun testNotificationRingBuffer() {
+    SecretRedactor.clear()
+    SecretRedactor.register("SuperPin9988")
+    val ring = NotificationRingBuffer(capacity = 100)
+
+    // 1. Bounded eviction at 100 entries
+    for (i in 1..125) {
+        ring.push(
+            id = i,
+            key = "0|com.example.chat|$i",
+            packageName = "com.example.chat",
+            title = "Message #$i",
+            text = "Body #$i",
+            postTimeMs = 1_700_000_000_000L + i * 1000L,
+        )
+    }
+    checkEq(100, ring.size(), "ring buffer must cap at 100 entries")
+    val latest = ring.query(limit = 5)
+    checkEq(5, latest.size, "limit=5 returns 5 newest")
+    checkEq("Message #125", latest.first().title, "newest notification must come first")
+    val all = ring.query(limit = 100)
+    checkEq("Message #26", all.last().title, "oldest surviving entry must be #26 after 125 pushes")
+
+    // 2. Truncation, SecretRedactor scrubbing, and sensitive detection + privacy_mode masking
+    val longTitle = "T".repeat(200)
+    val longBody = "验证码 482910 SuperPin9988 " + "B".repeat(300)
+    val sensitiveEntry = ring.push(
+        id = 900,
+        key = "0|com.android.mms|900",
+        packageName = "com.android.mms",
+        title = longTitle,
+        text = longBody,
+        postTimeMs = 1_700_000_200_000L,
+    )
+    checkEq(NotificationRingBuffer.MAX_TITLE_LEN, sensitiveEntry.title.length, "title truncated to 128 chars")
+    checkTrue(sensitiveEntry.text.length <= NotificationRingBuffer.MAX_TEXT_LEN, "text truncated to <=256 chars")
+    checkTrue(!sensitiveEntry.text.contains("SuperPin9988"), "registered secret must be redacted")
+    checkTrue(sensitiveEntry.text.contains(SecretRedactor.PLACEHOLDER), "placeholder must replace secret")
+    checkTrue(sensitiveEntry.sensitive, "OTP notification must be flagged sensitive")
+
+    // 3. Banking/payment package flagged sensitive even without OTP keywords
+    val bankEntry = ring.push(
+        id = 901,
+        key = "0|com.eg.android.AlipayGphone|901",
+        packageName = "com.eg.android.AlipayGphone",
+        title = "Account notice",
+        text = "Hello world",
+        postTimeMs = 1_700_000_210_000L,
+    )
+    checkTrue(bankEntry.sensitive, "Alipay package must be flagged sensitive")
+
+    // 4. Privacy mode masks sensitive body and prevents text filter oracle leaks
+    val masked = ring.query(packageName = "com.android.mms", privacyMode = true)
+    checkEq(1, masked.size, "package filter matches mms")
+    checkEq(NotificationRingBuffer.SENSITIVE_MASK, masked.first().text, "privacy_mode must hide sensitive text")
+    val leakAttempt = ring.query(textQuery = "482910", privacyMode = true)
+    checkEq(0, leakAttempt.size, "privacy_mode must not match hidden sensitive text")
+
+    // 5. since_ms filter, duplicate key replacement, and markRemoved + activeOnly
+    val recent = ring.query(sinceMs = 1_700_000_205_000L)
+    checkEq(1, recent.size, "since_ms filters older entries")
+    checkEq("com.eg.android.AlipayGphone", recent.first().packageName, "since_ms returns newest matching")
+
+    ring.push(
+        id = 901,
+        key = "0|com.eg.android.AlipayGphone|901",
+        packageName = "com.eg.android.AlipayGphone",
+        title = "Updated notice",
+        text = "Updated body",
+        postTimeMs = 1_700_000_220_000L,
+    )
+    checkEq(1, ring.query(packageName = "AlipayGphone").size, "same key updates in-place without duplicates")
+    checkTrue(ring.markRemoved("0|com.eg.android.AlipayGphone|901"), "markRemoved marks active entry inactive")
+    checkEq(0, ring.query(packageName = "AlipayGphone", activeOnly = true).size, "activeOnly excludes removed entry")
+    checkEq(1, ring.query(packageName = "AlipayGphone", activeOnly = false).size, "default query keeps recent history")
+
+    SecretRedactor.clear()
+}
+
+private fun testMjpegStreamSpec() {
+    // 1. Default values
+    val defaults = MjpegStreamSpec.parseQuery("")
+    checkEq(2, defaults.fps, "default fps=2")
+    checkEq(640, defaults.maxEdge, "default max_edge=640")
+    checkEq(60, defaults.quality, "default quality=60")
+    checkEq(0, defaults.displayId, "default display_id=0")
+    checkEq(600, defaults.maxDurationSec, "default max_duration_sec=600")
+    checkEq(500L, defaults.frameIntervalMs, "2 fps -> 500ms interval")
+
+    // 2. Upper/lower clamping
+    val tooHigh = MjpegStreamSpec.parseQuery("fps=60&max_edge=4096&quality=100&max_duration_sec=9999&virtual_display=true")
+    checkEq(5, tooHigh.fps, "fps clamped to max 5")
+    checkEq(1080, tooHigh.maxEdge, "max_edge clamped to max 1080")
+    checkEq(80, tooHigh.quality, "quality clamped to max 80")
+    checkEq(600, tooHigh.maxDurationSec, "duration clamped to max 600s")
+    checkEq(1, tooHigh.displayId, "virtual_display=true maps to display_id=1")
+    checkEq(200L, tooHigh.frameIntervalMs, "5 fps -> 200ms interval")
+
+    val tooLow = MjpegStreamSpec.parseQuery("fps=0&max_edge=100&quality=10&max_duration_sec=1&display_id=-5")
+    checkEq(1, tooLow.fps, "fps clamped to min 1")
+    checkEq(240, tooLow.maxEdge, "max_edge clamped to min 240")
+    checkEq(35, tooLow.quality, "quality clamped to min 35")
+    checkEq(5, tooLow.maxDurationSec, "duration clamped to min 5s")
+    checkEq(0, tooLow.displayId, "display_id clamped to >=0")
+
+    // 3. HTTP MJPEG headers and thermal threshold
+    val respHeader = String(MjpegStreamSpec.buildResponseHeader(), Charsets.US_ASCII)
+    checkTrue(respHeader.startsWith("HTTP/1.1 200 OK\r\n"), "MJPEG response starts with 200 OK")
+    checkTrue(respHeader.contains("multipart/x-mixed-replace; boundary=frame"), "MJPEG content type header")
+    val frameHeader = String(MjpegStreamSpec.buildFrameHeader(12345), Charsets.US_ASCII)
+    checkTrue(frameHeader.contains("--frame\r\n"), "frame boundary prefix")
+    checkTrue(frameHeader.contains("Content-Type: image/jpeg\r\n"), "frame content type")
+    checkTrue(frameHeader.contains("Content-Length: 12345\r\n\r\n"), "frame content length")
+
+    checkTrue(!MjpegStreamSpec.isThermalThrottled(0), "NONE is not throttled")
+    checkTrue(!MjpegStreamSpec.isThermalThrottled(2), "MODERATE is not throttled")
+    checkTrue(MjpegStreamSpec.isThermalThrottled(3), "SEVERE must throttle stream")
+    checkTrue(MjpegStreamSpec.isThermalThrottled(4), "CRITICAL must throttle stream")
+}
+
 fun main() {
     testHeldDragPlanner()
     testSnapshotGenerationGuard()
     testSettleConfirmPolicy()
     testSecretRedactor()
-    println("ALL PURE KOTLIN UNIT TESTS PASSED (4/4 suites)")
+    testNotificationRingBuffer()
+    testMjpegStreamSpec()
+    println("ALL PURE KOTLIN UNIT TESTS PASSED (6/6 suites)")
 }

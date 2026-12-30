@@ -38,7 +38,9 @@ import com.forgedock.node.NodeConfig
 import com.forgedock.node.a11y.AccessibilityTreeEngine
 import com.forgedock.node.a11y.ForgeDockAccessibilityService
 import com.forgedock.node.a11y.compressBitmapToJpeg
+import com.forgedock.node.local.MjpegStreamSpec
 import com.forgedock.node.mesh.MeshClientService
+import com.forgedock.node.notif.PraxLinkNotificationListenerService
 import com.forgedock.node.shizuku.IShizukuControl
 import com.forgedock.node.shizuku.ShizukuManager
 import org.json.JSONArray
@@ -639,6 +641,7 @@ class AndroidToolExecutor(private val context: Context) {
                 "desktop_batch" -> execBatch(args)
                 "desktop_list_apps" -> execListApps(args)
                 "desktop_close_app" -> execCloseApp(args)
+                "desktop_notifications" -> execNotifications(args)
                 "pc_open" -> execOpen(args)
                 "pc_notify" -> execNotify(args)
                 "pc_clipboard" -> execClipboard(args)
@@ -676,6 +679,49 @@ class AndroidToolExecutor(private val context: Context) {
         val pm = context.getSystemService(Context.POWER_SERVICE) as PowerManager
         val code = runCatching { pm.currentThermalStatus }.getOrDefault(-1)
         return Pair(code, thermalStatusName(code))
+    }
+
+    fun isThermalSevere(): Pair<Boolean, String> {
+        val (code, name) = currentThermalInfo()
+        return Pair(MjpegStreamSpec.isThermalThrottled(code), name)
+    }
+
+    fun captureStreamJpegFrame(displayIdArg: Int, maxEdge: Int, quality: Int): ByteArray? {
+        val clampedEdge = maxEdge.coerceIn(MjpegStreamSpec.MIN_MAX_EDGE, MjpegStreamSpec.MAX_MAX_EDGE)
+        val clampedQuality = quality.coerceIn(MjpegStreamSpec.MIN_QUALITY, MjpegStreamSpec.MAX_QUALITY)
+        val displayId = when {
+            displayIdArg <= 0 -> 0
+            displayIdArg == 1 -> ensureVirtualDisplay()
+            else -> displayIdArg
+        }
+
+        // 1. Prefer Shizuku direct JPEG capture (zero Base64, Bitmap recycled in ShizukuUserService)
+        shizuku()?.let { sz ->
+            val jpegBytes = try {
+                sz.takeScreenshotJpegDisplay(clampedEdge, clampedQuality, displayId)
+            } catch (e: Throwable) {
+                if (isEngineDisconnectError(e)) ShizukuManager.invalidate()
+                null
+            }
+            if (jpegBytes != null && jpegBytes.isNotEmpty()) {
+                return jpegBytes
+            }
+        }
+
+        // 2. VirtualDisplay ImageReader fallback
+        if (displayId > 0 && displayId == virtualDisplayId) {
+            captureVirtualDisplayJpeg(clampedEdge, clampedQuality)?.let { (jpeg, _, _) ->
+                if (jpeg.isNotEmpty()) return jpeg
+            }
+        }
+
+        // 3. AccessibilityService fallback (Android 11+)
+        if (displayId <= 0) {
+            a11y(enableOnDemand = true)?.takeScreenshotJpeg(clampedEdge, clampedQuality)?.let { (jpeg, _, _) ->
+                if (jpeg.isNotEmpty()) return jpeg
+            }
+        }
+        return null
     }
 
     private fun readBatteryTempC(battIntent: Intent?): Double? {
@@ -728,6 +774,9 @@ class AndroidToolExecutor(private val context: Context) {
             put("ui_automation_ready", uiAutoReady)
             put("accessibility_ready", ForgeDockAccessibilityService.instance != null)
             put("a11y_manual_disabled", MeshClientService.isA11yManualDisabled())
+            put("notification_listener_granted", PraxLinkNotificationListenerService.isPermissionGranted(context))
+            put("notification_listener_ready", PraxLinkNotificationListenerService.isConnected())
+            put("notification_buffer_count", PraxLinkNotificationListenerService.buffer.size())
             put("on_demand_a11y", cfg.onDemandA11y)
             put("auto_unlock_ready", cfg.autoUnlock && cfg.hasUnlockPin && !unlockFailedLockout.get())
             put("keep_connected", NodeConfig.shouldKeepConnected(context))
@@ -2785,6 +2834,215 @@ class AndroidToolExecutor(private val context: Context) {
         } else {
             val txt = readClipboardOnMain()
             JSONObject().put("ok", true).put("text", txt).toString()
+        }
+    }
+
+    private fun checkNotificationGuardOrThrow(
+        args: JSONObject,
+        guardHash: String,
+        pkg: String,
+        matchedRule: String,
+        summary: String,
+    ) {
+        val approvedHash = args.optString(SensitiveScreenGuard.APPROVED_HASH_KEY, "").trim()
+        if (approvedHash.isNotEmpty() && approvedHash == guardHash) return
+        val payload = JSONObject().apply {
+            put("code", if (approvedHash.isNotEmpty()) "guard_approval_stale" else "SENSITIVE_GUARD_BLOCKED")
+            put("frame_hash", guardHash)
+            put("package", pkg.ifBlank { "unknown" })
+            put("guard_tier", "target")
+            put("matched_rule", matchedRule)
+            put("target_summary", summary.take(120))
+            if (approvedHash.isNotEmpty()) {
+                put("approved_hash", approvedHash)
+            }
+        }
+        val prefix = if (approvedHash.isNotEmpty()) {
+            SensitiveScreenGuard.ERROR_PREFIX_STALE
+        } else {
+            SensitiveScreenGuard.ERROR_PREFIX_BLOCKED
+        }
+        throw IllegalStateException(prefix + payload.toString())
+    }
+
+    private fun execNotifications(args: JSONObject): String {
+        val action = args.optString("action", "list").trim().lowercase().ifEmpty { "list" }
+        val granted = PraxLinkNotificationListenerService.isPermissionGranted(context)
+        val svc = PraxLinkNotificationListenerService.instance
+        val connected = svc != null
+
+        if (!granted) {
+            return JSONObject().apply {
+                put("ok", true)
+                put("action", action)
+                put("permission_granted", false)
+                put("listener_connected", false)
+                put("buffer_size", 0)
+                put("count", 0)
+                put("notifications", JSONArray())
+                put(
+                    "hint",
+                    "Notification Access is optional and currently OFF. Grant it in PraxLink -> Notification Access Settings to read or dismiss Android notifications."
+                )
+            }.toString()
+        }
+
+        val pkgFilter = args.optString("package_name", "").trim()
+            .ifEmpty { args.optString("app", "").trim() }
+            .ifEmpty { null }
+
+        return when (action) {
+            "list" -> {
+                val textFilter = args.optString("text", "").trim().ifEmpty { null }
+                val sinceMs = if (args.has("since_ms") && !args.isNull("since_ms")) {
+                    args.optLong("since_ms", 0L).takeIf { it > 0L }
+                } else null
+                val limit = args.optInt("limit", 50).coerceIn(1, NotificationRingBuffer.MAX_ENTRIES)
+                val privacyMode = args.optBoolean("privacy_mode", false)
+                val activeOnly = args.optBoolean("active_only", false)
+
+                val items = PraxLinkNotificationListenerService.buffer.query(
+                    packageName = pkgFilter,
+                    textQuery = textFilter,
+                    sinceMs = sinceMs,
+                    limit = limit,
+                    privacyMode = privacyMode,
+                    activeOnly = activeOnly,
+                )
+                val arr = JSONArray()
+                items.forEachIndexed { idx, item ->
+                    arr.put(JSONObject().apply {
+                        put("index", idx)
+                        put("id", item.id)
+                        put("key", item.key)
+                        put("package_name", item.packageName)
+                        put("app", item.packageName)
+                        put("title", item.title)
+                        put("text", item.text)
+                        put("post_time_ms", item.postTimeMs)
+                        put("ongoing", item.ongoing)
+                        put("active", item.active)
+                        put("category", item.category)
+                        put("sensitive", item.sensitive)
+                    })
+                }
+                JSONObject().apply {
+                    put("ok", true)
+                    put("action", "list")
+                    put("permission_granted", true)
+                    put("listener_connected", connected)
+                    put("privacy_mode", privacyMode)
+                    put("buffer_size", PraxLinkNotificationListenerService.buffer.size())
+                    put("count", items.size)
+                    put("notifications", arr)
+                }.toString()
+            }
+            "dismiss" -> {
+                if (svc == null) {
+                    return JSONObject().apply {
+                        put("ok", false)
+                        put("action", "dismiss")
+                        put("permission_granted", true)
+                        put("listener_connected", false)
+                        put("error", "NotificationListenerService is not connected yet; toggle Notification Access or wait a moment.")
+                    }.toString()
+                }
+                val explicitKey = args.optString("key", "").trim()
+                val target: NotificationEntry? = if (explicitKey.isNotEmpty()) {
+                    PraxLinkNotificationListenerService.buffer.findByKey(explicitKey)
+                } else if (args.has("index") && !args.isNull("index")) {
+                    val idx = args.optInt("index", -1)
+                    val list = PraxLinkNotificationListenerService.buffer.query(
+                        packageName = pkgFilter,
+                        limit = NotificationRingBuffer.MAX_ENTRIES,
+                        activeOnly = false,
+                    )
+                    if (idx in list.indices) list[idx] else null
+                } else {
+                    throw IllegalArgumentException("desktop_notifications action='dismiss' requires 'key' or 'index'")
+                }
+
+                if (target == null) {
+                    return JSONObject().apply {
+                        put("ok", false)
+                        put("action", "dismiss")
+                        put("error", "Notification not found in ring buffer")
+                    }.toString()
+                }
+                val expectedApp = args.optString("expected_app", "").trim()
+                if (expectedApp.isNotEmpty() && !target.packageName.contains(expectedApp, ignoreCase = true)) {
+                    return JSONObject().apply {
+                        put("ok", false)
+                        put("action", "dismiss")
+                        put("error", "Identity guard mismatch: expected_app='$expectedApp', actual='${target.packageName}'")
+                    }.toString()
+                }
+                val expectedTitle = args.optString("expected_title", "").trim()
+                if (expectedTitle.isNotEmpty() && !target.title.contains(expectedTitle, ignoreCase = true)) {
+                    return JSONObject().apply {
+                        put("ok", false)
+                        put("action", "dismiss")
+                        put("error", "Identity guard mismatch: expected_title='$expectedTitle', actual='${target.title}'")
+                    }.toString()
+                }
+                if (target.sensitive) {
+                    val guardHash = "notif_" + Integer.toHexString(target.key.hashCode())
+                    checkNotificationGuardOrThrow(
+                        args = args,
+                        guardHash = guardHash,
+                        pkg = target.packageName,
+                        matchedRule = "notification:sensitive_dismiss",
+                        summary = "dismiss ${target.packageName}: ${target.title}".trim(),
+                    )
+                }
+                val dismissed = svc.dismissByKey(target.key)
+                JSONObject().apply {
+                    put("ok", dismissed)
+                    put("action", "dismiss")
+                    put("key", target.key)
+                    put("package_name", target.packageName)
+                    put("dismissed", dismissed)
+                }.toString()
+            }
+            "dismiss_all" -> {
+                if (svc == null) {
+                    return JSONObject().apply {
+                        put("ok", false)
+                        put("action", "dismiss_all")
+                        put("permission_granted", true)
+                        put("listener_connected", false)
+                        put("error", "NotificationListenerService is not connected yet.")
+                    }.toString()
+                }
+                val activeTargets = PraxLinkNotificationListenerService.buffer.query(
+                    packageName = pkgFilter,
+                    limit = NotificationRingBuffer.MAX_ENTRIES,
+                    activeOnly = true,
+                ).filter { !it.ongoing }
+                val sensitiveHits = activeTargets.filter { it.sensitive }
+                if (sensitiveHits.isNotEmpty()) {
+                    val guardHash = "notif_all_" + Integer.toHexString(
+                        sensitiveHits.joinToString("|") { it.key }.hashCode()
+                    )
+                    checkNotificationGuardOrThrow(
+                        args = args,
+                        guardHash = guardHash,
+                        pkg = pkgFilter ?: sensitiveHits.first().packageName,
+                        matchedRule = "notification:sensitive_dismiss_all",
+                        summary = "dismiss_all (${sensitiveHits.size} sensitive active notifications)",
+                    )
+                }
+                val count = svc.dismissAll(pkgFilter)
+                JSONObject().apply {
+                    put("ok", true)
+                    put("action", "dismiss_all")
+                    if (pkgFilter != null) put("package_name", pkgFilter)
+                    put("dismissed_count", count)
+                }.toString()
+            }
+            else -> throw IllegalArgumentException(
+                "Unsupported desktop_notifications action '$action' on Android (supported: list, dismiss, dismiss_all)"
+            )
         }
     }
 

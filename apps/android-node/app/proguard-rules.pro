@@ -9,6 +9,7 @@
 # Keep Android entry points & services
 -keep public class * extends android.app.Service
 -keep public class * extends android.accessibilityservice.AccessibilityService
+-keep public class * extends android.service.notification.NotificationListenerService
 -keep public class * extends android.content.BroadcastReceiver
 
 # OkHttp & Kotlin Coroutines safety

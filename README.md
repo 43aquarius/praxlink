@@ -87,8 +87,11 @@ PraxLink extends the same MCP toolset to real Android smartphones via **`praxlin
   - **Zero-Inertia `HeldDrag` & Popup-Aware Settle**: Pass `mode="held_drag"` (`hold_end_ms`, 150–500ms) on `desktop_scroll_at` / `desktop_drag` to break `touchSlop` and zero out Android `VelocityTracker` inertia; post-click **Settle** (`settle_ms` / `skip_settle`) also detects newly appearing dialogs/sheets (`popup_detected` + `popup_window`).
   - **In-Memory `SecretRedactor` & Daily Ops**: Automatically scrubs password-field inputs and Keystore AES-GCM unlock PINs from logs, errors, and tool outputs; includes battery thermal throttling guard, bilingual **Chinese / English** UI, and one-tap GitHub Release self-update.
 
-- **Standalone Single-Phone Mode & On-Demand Tunnel Add-ons (~2 MiB Zero-Bloat APK)**:
-  - **Zero-download local MCP server**: Built-in pure-Kotlin Streamable HTTP MCP server (`127.0.0.1:8765/mcp` with auto-generated Bearer Token) lets local **Termux** agents (Claude Code, OpenClaw, scripts) or devices over the **official Tailscale app** (`0.0.0.0` bind) control the phone directly—no Hub or public internet required.
+- **Optional Android Notification Reader (`desktop_notifications`)**:
+  - Backed by an optional `NotificationListenerService` (zero background overhead when Notification Access is OFF) and a bounded **100-entry in-memory ring buffer** (text metadata only, no icons/bitmaps).
+  - Supports `list` (with `package_name`/`app`, `text`, `since_ms`, `limit`, `active_only`, and `privacy_mode` masking for OTP/banking notifications), `dismiss`, and `dismiss_all`; integrates `SecretRedactor` and `SensitiveScreenGuard` approval for sensitive dismissals.
+- **Standalone Single-Phone Mode, On-Demand MJPEG `/stream` & Tunnel Add-ons (~2 MiB Zero-Bloat APK)**:
+  - **Zero-download local MCP server + On-demand MJPEG preview**: Built-in pure-Kotlin Streamable HTTP MCP server (`127.0.0.1:8765/mcp` with auto-generated Bearer Token) plus an authenticated `GET /stream` (`multipart/x-mixed-replace; boundary=frame`, configurable `fps=1..5`, `max_edge=240..1080`, `quality=35..80`, `display_id`) with zero idle capture threads, max 2 concurrent viewers (`429` cap), 10-minute session cap, and `THERMAL_STATUS_SEVERE` auto-cutoff (`503 THERMAL_THROTTLE_BLOCKED`). Lets local **Termux** agents (Claude Code, OpenClaw, scripts) or devices over the **official Tailscale app** (`0.0.0.0` bind) control and preview the phone directly—no Hub or public internet required.
   - **Optional on-demand cloud tunnels (not bundled by default)**: Download, start, stop, and delete **Cloudflare Tunnel** (Quick Tunnel or Named Tunnel), **ngrok**, or **Tailscale Funnel** (`tsbridge`) directly inside the app via Shizuku (`/data/local/tmp/praxlink-addons/`), keeping the R8-minified APK tiny (~2 MiB, CI hard cap ≤ 3.0 MiB) and memory footprint minimal.
   - **3-Tab Obsidian UI & Scrollable Live Logs**: Clean segmented tabs (**Hub Mesh / Standalone / Engine**) with a docked, smooth-scrolling live activity terminal (Copy & Clear).
 
@@ -110,7 +113,7 @@ Open `http://127.0.0.1:8765/ui` (or your Hub URL `/ui`) to monitor and govern al
   <img src="docs/images/console-preview.svg" alt="PraxLink Web Runtime Console" width="100%" />
 </div>
 
-- **Node Topology, QR Pairing & Ops**: Live CPU/RAM/disk/process telemetry across all desktop, server, and Android nodes; one-click **SVG QR Code Android Pairing** (short-lived single-use codes with optional trusted-node onboarding); single-node or multi-node broadcast shell; desktop window listing; Docker container controls & logs; quick notifications/URL open/clipboard sync.
+- **Node Topology, QR Pairing & Ops**: Live CPU/RAM/disk/process telemetry across all desktop, server, and Android nodes; on-demand **Screen Preview** (single-frame or toggleable 1 fps Live refresh that auto-pauses when hidden/switched); one-click **SVG QR Code Android Pairing** (short-lived single-use codes with optional trusted-node onboarding); single-node or multi-node broadcast shell; desktop window listing; Docker container controls & logs; quick notifications/URL open/clipboard sync.
 - **Live Stream**: Real-time SSE feed of every MCP tool invocation, duration, risk tier, background job log, and inline approval card.
 - **Git Diff Workbench**: Side-by-side unstaged/staged diff viewer for any connected node.
 - **Approvals & Policy + E-STOP**: Approve once, allow for session, or reject L2 / SensitiveScreenGuard requests, inspect active L0/L1/L2 rules, or trigger **Emergency Stop (`E-STOP` or press `Esc` twice)** to immediately kill running jobs, reject pending approvals, and block all mutating calls.
@@ -310,7 +313,7 @@ PraxLink ships with **41 native tools** across 5 domains. Risk levels: **L0** (r
 | `desktop_batch` | L1 | Execute up to 12 deterministic steps (`open_app`, `focus_window`, `click`/`double_click`/`right_click`/`triple_click`/`hover`/`focus`, `click_text`, `click_at`, `drag`, `swipe`, `type`, `set_value`/`clear`/`select`/`check`/`uncheck`/`toggle`/`expand`/`collapse`/`scroll_to`, `input_paste`, `press`, `scroll_at`, `wait`, `expect_text`, `expect_gone`, `extract`, `repeat_until`) with `if_text` guards, stall/loop protection, and `dry_run` |
 | `desktop_control` | L0/L1 | Read (`get`: text/value/title/bounds/role/states — L0, auto-redacts password values) or mutate (`set_value` w/ readback, `clear`, `select`, `check`, `uncheck`, `toggle`, `expand`, `collapse`, `scroll_to` — L1) a control by `@snapshot:eN` ref |
 | `desktop_window` | L0/L1/L2 | Inspect displays/surfaces & Windows VDD (`list_displays`/`list_surfaces`/`vdd_status` — L0), manage or migrate windows (`minimize`/`maximize`/`restore`/`move`/`resize`/`move_to_display` — L1), or toggle Windows virtual display drivers via built-in `pnputil` (`vdd_enable`/`vdd_disable` — L2 HITL) |
-| `desktop_notifications` | L0/L1 | List OS notifications (`list` — L0) or invoke actions / dismiss (`action`/`dismiss`/`dismiss_all` — L1, with identity guard) |
+| `desktop_notifications` | L0/L1 | List OS/Android notifications (`list` — L0; Android supports `package_name`, `since_ms`, `active_only`, `privacy_mode` over a 100-entry ring buffer) or invoke actions / dismiss (`action`/`dismiss`/`dismiss_all` — L1, with identity & sensitive guards) |
 | `desktop_close_app` | L2 | Close a running desktop or Android application |
 
 </details>

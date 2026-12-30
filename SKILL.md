@@ -110,6 +110,9 @@ Runs both the Hub control plane (`/mcp`, `/ui`, `/health`) and an embedded local
 2. *(Recommended)* Start **Shizuku** via Android Wireless Debugging and tap **Authorize Shizuku** in PraxLink for stealth UID 2000 `InputManagerGlobal` input, privileged `UiAutomation` UI trees (no System Accessibility needed), zero-inertia `mode="held_drag"` scrolling, `seq`/`stale_ref` guards, and background `VirtualDisplay` (`screen=1`).
 3. **Fastest — QR Code Pairing**: Open Hub Web Console (`/ui`) → **Pair Android Node** to generate a single-use SVG QR code / `praxlink://pair?...` deep link (via `/api/pairing/create`), then scan it in PraxLink Android (built-in Camera2 scanner) to auto-fill Hub URL, Node ID, and `--node-token` (optionally marking the node trusted).
 4. **Manual fallback**: Enter Hub WebSocket URL (`wss://<HUB_HOST>/ws/node`), Node ID, and `--node-token`, select **Auto** mode, and tap **Connect to Hub**.
+5. *(Optional)* **Notifications & On-Demand MJPEG Preview**:
+   - Grant **Notification Access** in PraxLink to enable `desktop_notifications` (`list`, `dismiss`, `dismiss_all`; bounded 100-entry ring buffer, `privacy_mode=true` masks OTP/banking bodies; zero background overhead when left OFF).
+   - In Standalone Local MCP mode, open `GET http://<device-ip>:8765/stream?token=<LOCAL_TOKEN>&fps=2&max_edge=640&quality=60` for an authenticated, on-demand low-power MJPEG live preview (max 2 clients, 10-minute cap, auto-stops at `THERMAL_STATUS_SEVERE`).
 
 ### Windows Virtual Display (VDD) Isolation (Zero Bundled Drivers)
 PraxLink supports background/secondary display workflows on Windows without bundling any kernel driver binaries:

@@ -579,8 +579,13 @@ pub fn desktop_tool_schemas() -> Vec<Value> {
                             "enum": ["list", "action", "dismiss", "dismiss_all"]
                         },
                         "app": { "type": "string", "description": "Optional app filter (for list / dismiss / dismiss_all)" },
+                        "package_name": { "type": "string", "description": "Optional Android package name filter (alias for app)" },
                         "text": { "type": "string", "description": "Optional text filter (for list)" },
+                        "since_ms": { "type": "integer", "minimum": 0, "description": "Optional epoch ms lower bound for notification timestamp (Android)" },
                         "limit": { "type": "integer", "minimum": 1, "maximum": 100, "description": "Optional limit (for list)" },
+                        "privacy_mode": { "type": "boolean", "description": "Mask sensitive OTP/payment notification text when true (Android)" },
+                        "active_only": { "type": "boolean", "description": "Return only currently active shade notifications (Android)" },
+                        "key": { "type": "string", "description": "Optional Android notification key for action='dismiss'" },
                         "index": { "type": "integer", "minimum": 0, "description": "0-based notification index (for action / dismiss)" },
                         "action_name": { "type": "string", "description": "Notification button/action label (for action='action')" },
                         "expected_app": { "type": "string", "description": "Identity guard: expected app name for action/dismiss" },

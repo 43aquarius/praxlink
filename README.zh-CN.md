@@ -87,8 +87,11 @@
   - **零惯性 `HeldDrag` 与小弹窗感知 Settle**：在 `desktop_scroll_at` / `desktop_drag` 中传入 `mode="held_drag"`（`hold_end_ms` 150–500ms）即可主动破 `touchSlop` 并在终点停顿清零 `VelocityTracker` 惯性；点击后 **Settle**（`settle_ms` / `skip_settle`）同步识别新弹出的对话框/权限窗并回传 `popup_detected` 与 `popup_window`。
   - **内存 `SecretRedactor` 脱敏与日常运维**：自动将密码框输入与锁屏 PIN 纳入内存 LRU 脱敏，统一擦除日志、报错与工具回传中的明文；内置电池高温熔断保护、Keystore AES-GCM 自动解锁、**中文 / 英文** 界面切换与 GitHub Release 一键自更新。
 
-- **纯单台手机模式 + 按需可选穿透组件（默认 ~2 MiB 零膨胀）**：
-  - **零下载本机 MCP 服务**：内置纯 Kotlin 轻量 Streamable HTTP MCP 服务（`127.0.0.1:8765/mcp`，自动生成随机 Bearer Token），无需外部 Hub 或公网即可直接对接手机本机 **Termux**（Claude Code / OpenClaw / 脚本）；开启局域网监听（`0.0.0.0`）后可零下载直连 **官方 Tailscale App**。
+- **可选 Android 通知读取与环形缓冲（`desktop_notifications`）**：
+  - 基于可选 `NotificationListenerService`（未授予「通知使用权」时系统不拉起、0 后台常驻内存）与固定 **100 条内存环形缓冲**（仅存截断后的文本元数据，不存图标或位图）。
+  - 支持 `list`（按 `package_name`/`app`、`text`、`since_ms`、`limit`、`active_only` 过滤及 `privacy_mode` 验证码/支付类正文掩码）、`dismiss` 与 `dismiss_all`；联动 `SecretRedactor` 脱敏与 `SensitiveScreenGuard` 敏感通知删除审批。
+- **纯单台手机模式、按需 MJPEG `/stream` 预览 + 可选穿透组件（默认 ~2 MiB 零膨胀）**：
+  - **零下载本机 MCP 服务 + 按需低功耗 MJPEG 预览**：内置纯 Kotlin 轻量 Streamable HTTP MCP 服务（`127.0.0.1:8765/mcp`，自动生成随机 Bearer Token）以及带鉴权的 `GET /stream`（`multipart/x-mixed-replace; boundary=frame`，支持 `fps=1..5`、`max_edge=240..1080`、`quality=35..80`、`display_id`），无人观看时 0 截屏协程、最多 2 路并发（超限返回 `429`）、单连接 10 分钟止损并支持 `THERMAL_STATUS_SEVERE` 高温熔断（`503 THERMAL_THROTTLE_BLOCKED`）；无需外部 Hub 或公网即可直接对接手机本机 **Termux**（Claude Code / OpenClaw / 脚本），开启局域网监听（`0.0.0.0`）后可零下载直连 **官方 Tailscale App**。
   - **可选公网穿透按需下载（默认不内置）**：软件内按需一键下载、启停与彻底删除 **Cloudflare Tunnel**（免账号 Quick Tunnel / Token 模式）、**ngrok**（Authtoken / 固定域名）与 **Tailscale Funnel**（`tsbridge`），经 Shizuku 落盘到 `/data/local/tmp/praxlink-addons/` 运行，R8 压缩后 APK 约 2 MiB（CI 硬上限 ≤ 3.0 MiB）。
   - **3 栏分段暗黑工作台 + 可翻动实时日志**：全新 **Hub 组网 / 单机穿透 / 引擎与系统** 三栏切换，底部常驻可自由翻动、一键复制/清空的实时活动终端。
 
@@ -110,7 +113,7 @@
   <img src="docs/images/console-preview.svg" alt="PraxLink Web 运行时控制台预览" width="100%" />
 </div>
 
-- **节点拓扑、扫码配对与运维**：实时查看所有桌面、服务器与 Android 节点的 CPU/内存/磁盘/进程监控；支持 **SVG 二维码一键配对 Android 节点**（一次性短时配对码，可选自动设为信任节点）；支持单节点或勾选多节点广播执行 Shell、查看桌面窗口、管理 Docker 容器与日志、批量推送通知/打开链接/同步剪贴板。
+- **节点拓扑、扫码配对与运维**：实时查看所有桌面、服务器与 Android 节点的 CPU/内存/磁盘/进程监控；内置按需 **屏幕预览**（支持单帧抓取与 1 fps 实时刷新，切页/隐藏自动停拉）；支持 **SVG 二维码一键配对 Android 节点**（一次性短时配对码，可选自动设为信任节点）；支持单节点或勾选多节点广播执行 Shell、查看桌面窗口、管理 Docker 容器与日志、批量推送通知/打开链接/同步剪贴板。
 - **实时调用流**：基于 SSE 展示每次 MCP 工具调用、耗时、风险等级、后台任务日志与行内审批卡片。
 - **Git Diff 工作台**：按节点查看工作区未暂存 / 已暂存的左右双栏代码变更。
 - **审批与策略 + 全局急停**：处理 L2 与 Android 敏感屏审批（批准一次 / 本会话放行 / 拒绝）、查看当前 L0/L1/L2 零信任策略，并可点击 **`急停 (Esc×2)`** 或连按两次 `Esc` 立即终止后台任务、拒绝待审批项并冻结所有写操作。
@@ -310,7 +313,7 @@ praxlink install-mcp --target cursor --token replace-with-your-secret-token
 | `desktop_batch` | L1 | 单轮批量执行最多 12 个确定性步骤（涵盖点击变体、`set_value`/`clear`/`select`/`check`/`uncheck`/`toggle`/`expand`/`collapse`/`scroll_to`、输入、断言、`extract`、`repeat_until`），支持 `if_text` 条件执行、防卡死/防兜圈熔断与 `dry_run` |
 | `desktop_control` | L0/L1 | 按 `@snapshot:eN` 读取属性（`get` — L0，密码值自动脱敏）或操作控件（`set_value` 含读回校验、`clear`/`select`/`check`/`uncheck`/`toggle`/`expand`/`collapse`/`scroll_to` — L1） |
 | `desktop_window` | L0/L1/L2 | 查看显示器/窗口表面与 Windows 虚拟屏状态（`list_displays`/`list_surfaces`/`vdd_status` — L0）、管理或跨屏迁移窗口（`minimize`/`maximize`/`restore`/`move`/`resize`/`move_to_display` — L1），或通过内置 `pnputil` 启停 Windows 虚拟显示器驱动（`vdd_enable`/`vdd_disable` — L2 人工审批） |
-| `desktop_notifications` | L0/L1 | 列出系统通知（`list` — L0）或触发动作/关闭通知（`action`/`dismiss`/`dismiss_all` — L1，带身份校验） |
+| `desktop_notifications` | L0/L1 | 列出桌面/Android 系统通知（`list` — L0；Android 支持 100 条环形缓冲及 `package_name`/`since_ms`/`active_only`/`privacy_mode` 过滤脱敏）或触发动作/关闭通知（`action`/`dismiss`/`dismiss_all` — L1，带身份与敏感守卫） |
 | `desktop_close_app` | L2 | 关闭运行中的桌面或 Android 应用 |
 
 </details>

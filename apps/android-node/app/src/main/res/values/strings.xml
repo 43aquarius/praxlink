@@ -2,6 +2,7 @@
     <string name="app_name">PraxLink</string>
     <string name="a11y_service_label">PraxLink Accessibility</string>
     <string name="a11y_description">Optional Accessibility engine for PraxLink. Leave OFF if using Shizuku Stealth Mode.</string>
+    <string name="notif_listener_label">PraxLink Notification Reader (Optional)</string>
 
     <!-- Header -->
     <string name="title_main">PraxLink</string>
@@ -70,6 +71,9 @@
     <string name="btn_auth_shizuku">Authorize Shizuku</string>
     <string name="btn_a11y_settings">Accessibility Settings</string>
     <string name="btn_battery_opt">Disable Battery Optimization (Keep Alive)</string>
+    <string name="btn_notif_access">Notification Access: %1$s</string>
+    <string name="notif_state_on">ON</string>
+    <string name="notif_state_off">OFF (Optional)</string>
     <string name="btn_check_update">Check Update</string>
     <string name="btn_check_update_ver">Check Update (v%1$s)</string>
     <string name="btn_checking_github">Checking GitHub...</string>

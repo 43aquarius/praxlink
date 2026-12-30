@@ -31,6 +31,7 @@ class LocalMcpServer(private val context: Context) {
     private var scope: CoroutineScope? = null
     private var acceptJob: Job? = null
     private val executor = AndroidToolExecutor(context.applicationContext)
+    private val streamHub = MjpegStreamHub(executor)
 
     @Volatile
     var boundPort: Int = 8765
@@ -67,6 +68,7 @@ class LocalMcpServer(private val context: Context) {
     }
 
     fun stop() {
+        runCatching { streamHub.stopAll() }
         runCatching { acceptJob?.cancel() }
         acceptJob = null
         runCatching { serverSocket?.close() }
@@ -114,6 +116,8 @@ class LocalMcpServer(private val context: Context) {
                     put("version", BuildConfig.VERSION_NAME)
                     put("node_id", cfg.nodeId)
                     put("mcp_path", "/mcp")
+                    put("stream_path", "/stream")
+                    put("stream_clients", streamHub.activeClientCount())
                     put("allow_lan", allowLan)
                     put("port", boundPort)
                 }
@@ -127,8 +131,21 @@ class LocalMcpServer(private val context: Context) {
                 return
             }
 
+            if (method == "GET" && path == "/stream") {
+                val activeScope = scope
+                if (activeScope == null) {
+                    val err = JSONObject().put("error", "Server is stopping")
+                    writeHttpResponse(output, 503, "Service Unavailable", "application/json; charset=utf-8", err.toString().toByteArray(Charsets.UTF_8))
+                    return
+                }
+                streamHub.serveClient(activeScope, sock, output, query) { status, reason, body ->
+                    writeHttpResponse(output, status, reason, "application/json; charset=utf-8", body.toString().toByteArray(Charsets.UTF_8))
+                }
+                return
+            }
+
             if (method != "POST" || (path != "/mcp" && path != "/")) {
-                val err = JSONObject().put("error", "Not found. POST JSON-RPC 2.0 requests to /mcp")
+                val err = JSONObject().put("error", "Not found. POST JSON-RPC 2.0 requests to /mcp or GET /stream for MJPEG preview")
                 writeHttpResponse(output, 404, "Not Found", "application/json; charset=utf-8", err.toString().toByteArray(Charsets.UTF_8))
                 return
             }
@@ -408,6 +425,20 @@ class LocalMcpServer(private val context: Context) {
             put("target", prop("string", "Package name or URI"))
             put("virtual_display", prop("boolean", "Launch on virtual display"))
         }, listOf("target")))
+        put(toolDef("desktop_notifications", "List or dismiss Android notifications from the bounded 100-entry ring buffer (optional Notification Access permission).", JSONObject().apply {
+            put("action", prop("string", "list | dismiss | dismiss_all (default list)"))
+            put("package_name", prop("string", "Optional Android package name filter (alias: app)"))
+            put("app", prop("string", "Optional app/package filter alias"))
+            put("text", prop("string", "Optional substring filter on title/text"))
+            put("since_ms", prop("integer", "Optional epoch ms lower bound for post_time_ms"))
+            put("limit", prop("integer", "Max items to return (1..100, default 50)"))
+            put("privacy_mode", prop("boolean", "Mask sensitive OTP/payment notification bodies when true"))
+            put("active_only", prop("boolean", "Return only currently active shade notifications"))
+            put("key", prop("string", "Notification key for action='dismiss'"))
+            put("index", prop("integer", "0-based notification index for action='dismiss'"))
+            put("expected_app", prop("string", "Identity guard: expected package name for dismiss"))
+            put("expected_title", prop("string", "Identity guard: expected title for dismiss"))
+        }))
         put(toolDef("pc_notify", "Show a local Android notification.", JSONObject().apply {
             put("title", prop("string", "Title")); put("body", prop("string", "Body"))
         }))

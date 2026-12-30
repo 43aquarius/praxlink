@@ -37,6 +37,7 @@ import com.forgedock.node.local.AddonManager
 import com.forgedock.node.local.AddonStatus
 import com.forgedock.node.local.StandaloneServerService
 import com.forgedock.node.mesh.MeshClientService
+import com.forgedock.node.notif.PraxLinkNotificationListenerService
 import com.forgedock.node.pairing.PairingClient
 import com.forgedock.node.pairing.QrPairActivity
 import com.forgedock.node.shizuku.ShizukuManager
@@ -65,6 +66,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var rgEngineMode: RadioGroup
     private lateinit var btnToggleConnect: Button
     private lateinit var btnCheckUpdate: Button
+    private lateinit var btnNotifAccess: Button
     private lateinit var tvLocalMcpStatus: TextView
     private lateinit var tvLocalEndpoints: TextView
     private lateinit var cbAllowLanTs: CheckBox
@@ -121,6 +123,7 @@ class MainActivity : AppCompatActivity() {
         rgEngineMode = findViewById(R.id.rgEngineMode)
         btnToggleConnect = findViewById(R.id.btnToggleConnect)
         btnCheckUpdate = findViewById(R.id.btnCheckUpdate)
+        btnNotifAccess = findViewById(R.id.btnNotifAccess)
         btnCheckUpdate.text = getString(R.string.btn_check_update_ver, BuildConfig.VERSION_NAME)
         btnCheckUpdate.setOnClickListener { checkForAppUpdate() }
         findViewById<Button>(R.id.btnSwitchLang).setOnClickListener { toggleLanguage() }
@@ -195,6 +198,14 @@ class MainActivity : AppCompatActivity() {
         findViewById<Button>(R.id.btnA11ySettings).setOnClickListener {
             runCatching {
                 startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+            }.onFailure {
+                Toast.makeText(this, getString(R.string.toast_open_settings_failed), Toast.LENGTH_SHORT).show()
+            }
+        }
+
+        btnNotifAccess.setOnClickListener {
+            runCatching {
+                startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
             }.onFailure {
                 Toast.makeText(this, getString(R.string.toast_open_settings_failed), Toast.LENGTH_SHORT).show()
             }
@@ -404,6 +415,9 @@ class MainActivity : AppCompatActivity() {
         val a11yOn = ForgeDockAccessibilityService.instance != null
         val a11yText = getString(if (a11yOn) R.string.a11y_state_on else R.string.a11y_state_off)
         tvA11yStatus.text = getString(R.string.status_a11y_fmt, a11yText)
+        val notifOn = PraxLinkNotificationListenerService.isPermissionGranted(this)
+        val notifText = getString(if (notifOn) R.string.notif_state_on else R.string.notif_state_off)
+        btnNotifAccess.text = getString(R.string.btn_notif_access, notifText)
     }
 
     private fun checkForAppUpdate() {

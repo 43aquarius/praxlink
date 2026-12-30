@@ -2,6 +2,7 @@
     <string name="app_name">PraxLink</string>
     <string name="a11y_service_label">PraxLink 无障碍</string>
     <string name="a11y_description">PraxLink的可选无障碍引擎。如仅使用 Shizuku 隐身模式，可保持关闭。</string>
+    <string name="notif_listener_label">PraxLink 通知读取（可选）</string>
 
     <!-- Header -->
     <string name="title_main">PraxLink</string>
@@ -70,6 +71,9 @@
     <string name="btn_auth_shizuku">授权 Shizuku</string>
     <string name="btn_a11y_settings">无障碍设置</string>
     <string name="btn_battery_opt">关闭电池优化（后台保活）</string>
+    <string name="btn_notif_access">通知使用权：%1$s</string>
+    <string name="notif_state_on">已开启</string>
+    <string name="notif_state_off">未开启（可选）</string>
     <string name="btn_check_update">检查更新</string>
     <string name="btn_check_update_ver">检查更新 (v%1$s)</string>
     <string name="btn_checking_github">正在检查 GitHub...</string>

@@ -985,6 +985,23 @@
                     app:strokeColor="#2F528F"
                     app:strokeWidth="1dp" />
             </LinearLayout>
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnNotifAccess"
+                style="@style/Widget.Material3.Button.OutlinedButton"
+                android:layout_width="match_parent"
+                android:layout_height="40dp"
+                android:layout_marginTop="10dp"
+                android:insetTop="0dp"
+                android:insetBottom="0dp"
+                android:text="@string/notif_state_off"
+                android:textAllCaps="false"
+                android:textColor="#CBD5E1"
+                android:textSize="12sp"
+                app:backgroundTint="#152038"
+                app:cornerRadius="11dp"
+                app:strokeColor="#263759"
+                app:strokeWidth="1dp" />
         </LinearLayout>
 
         </LinearLayout>

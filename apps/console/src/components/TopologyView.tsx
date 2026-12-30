@@ -126,6 +126,7 @@ export const TopologyView: React.FC<TopologyViewProps> = ({
   const [screenGrid, setScreenGrid] = useState(false);
   const [screenSharp, setScreenSharp] = useState(false);
   const [screenVirtual, setScreenVirtual] = useState(false);
+  const [screenLive, setScreenLive] = useState(false);
   const screenReqRef = useRef(0);
   const winReqRef = useRef(0);
   const dockerReqRef = useRef(0);
@@ -372,10 +373,40 @@ export const TopologyView: React.FC<TopologyViewProps> = ({
   }, [activeNode, subTab]);
 
   useEffect(() => {
+    setScreenLive(false);
     setScreenImg(null);
     setScreenMeta(null);
     setScreenErr(null);
   }, [activeNode]);
+
+  useEffect(() => {
+    if (subTab !== 'screen' && screenLive) {
+      setScreenLive(false);
+    }
+  }, [subTab, screenLive]);
+
+  useEffect(() => {
+    if (subTab !== 'screen' || !screenLive) return;
+    let cancelled = false;
+    let timer: number | undefined;
+    const tick = async () => {
+      if (cancelled) return;
+      if (!document.hidden) {
+        await captureScreen(activeNode);
+      }
+      if (!cancelled) {
+        timer = window.setTimeout(() => {
+          void tick();
+        }, 1000);
+      }
+    };
+    void tick();
+    return () => {
+      cancelled = true;
+      if (timer !== undefined) window.clearTimeout(timer);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [subTab, screenLive, activeNode, screenGrid, screenSharp, screenVirtual]);
 
   const toggleChecked = (id: string, e: React.MouseEvent) => {
     e.stopPropagation();
@@ -893,6 +924,13 @@ export const TopologyView: React.FC<TopologyViewProps> = ({
                   onClick={() => captureScreen(activeNode)}
                 >
                   {screenLoading ? t('capturingScreen') : t('captureScreen')}
+                </button>
+                <button
+                  type="button"
+                  className={`btn ${screenLive ? 'btn-danger' : ''}`}
+                  onClick={() => setScreenLive((v) => !v)}
+                >
+                  {screenLive ? t('screenLiveStop') : t('screenLiveStart')}
                 </button>
                 <label className="check-pill">
                   <input
