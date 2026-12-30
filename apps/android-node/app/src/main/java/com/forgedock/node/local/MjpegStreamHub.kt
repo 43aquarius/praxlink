@@ -182,14 +182,14 @@ class MjpegStreamHub(
 
     private fun unregisterClient(client: StreamClient) {
         client.close()
-        var remaining = 0
-        synchronized(producerLock) {
+        val remaining = synchronized(producerLock) {
             clients.remove(client)
-            remaining = clients.size
-            if (remaining == 0) {
+            val count = clients.size
+            if (count == 0) {
                 producerJob?.cancel()
                 producerJob = null
             }
+            count
         }
         MeshClientService.appendLog(
             "MJPEG /stream client #${client.id} disconnected (active=$remaining)"
