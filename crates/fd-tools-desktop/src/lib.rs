@@ -104,6 +104,7 @@ pub fn desktop_tool_schemas() -> Vec<Value> {
                     "properties": {
                         "node": { "type": "string" },
                         "ref_id": { "type": "string", "description": "Element ref e.g. '@s8f3k2p9:e8'" },
+                        "seq": { "type": "integer", "minimum": 1, "description": "Optional snapshot generation sequence number (Android: rejects stale_ref if screen drifted)" },
                         "kind": { "type": "string", "enum": ["click", "double_click", "right_click", "triple_click", "hover", "focus"], "default": "click", "description": "Pointer/focus action kind (default 'click')" },
                         "headed": { "type": "boolean", "default": false, "description": "Bring window to foreground before clicking" },
                         "return_snapshot": { "type": "boolean", "default": false, "description": "Wait briefly and return a fresh accessibility snapshot in the same call" },
@@ -133,6 +134,8 @@ pub fn desktop_tool_schemas() -> Vec<Value> {
                         "ref_id": { "type": "string" },
                         "text": { "type": "string" },
                         "verify_readback": { "type": "boolean", "default": true, "description": "Verify written value via live readback within 600ms (skipped for password fields)" },
+                        "seq": { "type": "integer", "minimum": 1, "description": "Optional snapshot generation sequence number for ref_id (Android stale_ref guard)" },
+                        "sensitive": { "type": "boolean", "default": false, "description": "Force in-memory secret redaction of typed text in logs and tool outputs (Android)" },
                         "headed": { "type": "boolean", "default": false, "description": "Bring window to foreground before typing" },
                         "return_snapshot": { "type": "boolean", "default": false },
                         "return_screenshot": { "type": "boolean", "default": false },
@@ -239,6 +242,8 @@ pub fn desktop_tool_schemas() -> Vec<Value> {
                         "y": { "type": "number", "minimum": 0, "maximum": 1000 },
                         "direction": { "type": "string", "enum": ["up", "down", "left", "right"], "default": "down" },
                         "amount": { "type": "integer", "default": 3, "minimum": 1, "maximum": 20 },
+                        "mode": { "type": "string", "enum": ["normal", "held_drag"], "default": "normal", "description": "Android scroll mode: 'held_drag' breaks touchSlop and holds at endpoint to eliminate fling inertia" },
+                        "hold_end_ms": { "type": "integer", "default": 220, "minimum": 150, "maximum": 500, "description": "Terminal stationary hold duration in ms for Android held_drag mode (zeros VelocityTracker)" },
                         "app": { "type": "string" },
                         "window_id": { "type": "string" },
                         "screen": { "type": "integer", "minimum": 0 },
@@ -274,6 +279,8 @@ pub fn desktop_tool_schemas() -> Vec<Value> {
                         "screen": { "type": "integer", "minimum": 0 },
                         "virtual_display": { "type": "boolean", "default": false },
                         "duration_ms": { "type": "integer", "minimum": 50, "maximum": 5000 },
+                        "mode": { "type": "string", "enum": ["normal", "held_drag"], "default": "normal", "description": "Android drag mode: 'held_drag' eliminates fling momentum via terminal hold heartbeats" },
+                        "hold_end_ms": { "type": "integer", "default": 220, "minimum": 150, "maximum": 500, "description": "Terminal stationary hold duration in ms for Android held_drag mode" },
                         "headed": { "type": "boolean", "default": true },
                         "return_screenshot": { "type": "boolean", "default": false },
                         "return_snapshot": { "type": "boolean", "default": false },
@@ -303,6 +310,8 @@ pub fn desktop_tool_schemas() -> Vec<Value> {
                         "y": { "type": "number", "minimum": 0, "maximum": 1000, "description": "Optional 0..1000 y coordinate to click before pasting" },
                         "replace": { "type": "boolean", "default": false, "description": "Select all (Ctrl+A/Cmd+A) before pasting" },
                         "submit": { "type": "boolean", "default": false, "description": "Press Enter after pasting" },
+                        "seq": { "type": "integer", "minimum": 1, "description": "Optional snapshot generation sequence number for ref_id (Android stale_ref guard)" },
+                        "sensitive": { "type": "boolean", "default": false, "description": "Force in-memory secret redaction of pasted text in logs and tool outputs (Android)" },
                         "return_screenshot": { "type": "boolean", "default": false },
                         "return_snapshot": { "type": "boolean", "default": false },
                         "post_action_wait_ms": { "type": "integer", "default": 450, "minimum": 0, "maximum": 5000 },
@@ -412,7 +421,11 @@ pub fn desktop_tool_schemas() -> Vec<Value> {
                                     "skip_settle": { "type": "boolean" },
                                     "screen": { "type": "integer", "minimum": 0 },
                                     "virtual_display": { "type": "boolean" },
-                                    "mute_audio": { "type": "boolean" }
+                                    "mute_audio": { "type": "boolean" },
+                                    "seq": { "type": "integer", "minimum": 1 },
+                                    "mode": { "type": "string", "enum": ["normal", "held_drag"] },
+                                    "hold_end_ms": { "type": "integer", "minimum": 150, "maximum": 500 },
+                                    "sensitive": { "type": "boolean" }
                                 },
                                 "required": ["action"]
                             }
@@ -4400,6 +4413,47 @@ mod tests {
             for key in ["screen", "virtual_display", "maximize", "device_id"] {
                 assert!(props.contains_key(key), "missing desktop_window param '{}'", key);
             }
+        }
+    }
+
+    #[test]
+    fn android_schema_exposes_held_drag_seq_and_sensitive_params() {
+        let schemas = desktop_tool_schemas();
+        let find_props = |name: &str| {
+            schemas
+                .iter()
+                .find(|s| s["name"] == name)
+                .unwrap_or_else(|| panic!("missing tool schema '{}'", name))["inputSchema"]["properties"]
+                .as_object()
+                .unwrap()
+                .clone()
+        };
+
+        let click_props = find_props("desktop_click");
+        assert!(click_props.contains_key("seq"), "desktop_click missing seq");
+
+        let type_props = find_props("desktop_type");
+        assert!(type_props.contains_key("seq"), "desktop_type missing seq");
+        assert!(type_props.contains_key("sensitive"), "desktop_type missing sensitive");
+
+        let paste_props = find_props("desktop_input_paste");
+        assert!(paste_props.contains_key("seq"), "desktop_input_paste missing seq");
+        assert!(paste_props.contains_key("sensitive"), "desktop_input_paste missing sensitive");
+
+        for tool in ["desktop_scroll_at", "desktop_drag"] {
+            let props = find_props(tool);
+            assert!(props.contains_key("mode"), "{} missing mode", tool);
+            assert!(props.contains_key("hold_end_ms"), "{} missing hold_end_ms", tool);
+            let mode_enum = props["mode"]["enum"].as_array().unwrap();
+            assert!(mode_enum.iter().any(|v| v.as_str() == Some("held_drag")));
+        }
+
+        let batch_step_props = find_props("desktop_batch")["steps"]["items"]["properties"]
+            .as_object()
+            .unwrap()
+            .clone();
+        for key in ["seq", "mode", "hold_end_ms", "sensitive"] {
+            assert!(batch_step_props.contains_key(key), "desktop_batch step missing '{}'", key);
         }
     }
 }

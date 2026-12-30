@@ -59,9 +59,9 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.7"
-      - name: Assemble Android Release APK
+      - name: Run Android pure-Kotlin unit tests & assemble Release APK
         working-directory: apps/android-node
-        run: gradle assembleRelease --no-daemon
+        run: gradle runPureUnitTests assembleRelease --no-daemon
       - name: Enforce Android APK size budget
         env:
           ALLOW_SIZE_BUMP: ${{ contains(github.event.pull_request.labels.*.name, 'allow-size-bump') }}
@@ -69,7 +69,7 @@ jobs:
           ls -lh apps/android-node/app/build/outputs/apk/release/app-release*.apk
           chmod +x scripts/check-size-budget.sh
           ./scripts/check-size-budget.sh \
-            "praxlink.apk (Android Release):apps/android-node/app/build/outputs/apk/release/app-release.apk:6.0"
+            "praxlink.apk (Android Release):apps/android-node/app/build/outputs/apk/release/app-release.apk:3.0"
 
   tsbridge-build:
     runs-on: ubuntu-latest

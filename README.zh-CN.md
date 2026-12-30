@@ -47,7 +47,7 @@
 | :--- | :--- |
 | **代码、Git 与异步 Shell** | 工作区路径沙箱内文件读写、精确替换补丁（`fs_patch`）、glob/regex 搜索、Git 状态与双栏 Diff；`shell_exec` 默认 8 秒同步等待（最高 20 秒），超时自动转后台 `job_id`（`job_poll`/`job_kill`），自带 300 秒进程树看门狗。 |
 | **混合桌面 GUI（A11y + 视觉）** | 内嵌 `vercel-labs/agent-desktop`（Windows UIA / macOS AX / Linux AT-SPI），自动检测 `tree_status`（`rich`/`thin`/`empty`），支持 `desktop_find`（含 `near_text` 同行锚点上下文）、`desktop_batch`（单轮最多 12 步 + `dry_run`）、0–1000 归一化坐标与 `grid`/`crop` 网格裁剪、`FrameChangeGate` 变化门控截图及剪贴板无损中文输入（`desktop_input_paste`）。 |
-| **Android 双引擎手机节点** | 原生 `praxlink.apk`：支持 **Shizuku UID 2000 硬件隐身输入** + **按需无障碍**（空闲 60 秒自动关闭、HyperOS 异常自愈）、**VirtualDisplay 后台虚拟屏隔离（`screen=1`）**（含按包静音与自动恢复）、**SensitiveScreenGuard 敏感屏拦截**、点击后动态 **Settle** 校验、电池温控保护、Keystore AES-GCM 加密自动解锁、应用内自更新与中英双语界面。 |
+| **Android 双引擎手机节点** | 原生 `praxlink.apk`（R8 压缩约 2 MiB，CI 硬上限 ≤ 3 MiB）：支持 **Shizuku UID 2000 硬件输入（`InputManagerGlobal`）+ 特权 `UiAutomation` 控件树**（免开系统无障碍、空闲 60 秒断连、384 KiB Binder 裁剪）与**按需无障碍**降级、**HeldDrag** 零惯性滚动、单调 **`seq` / `stale_ref`** 防误点校验、断连 **`outcome_unknown`** 防重放、**VirtualDisplay（`screen=1`）**、**SensitiveScreenGuard** + 内存 **SecretRedactor** 脱敏、小弹窗感知 **Settle** 与温控/自动解锁。 |
 | **PC 控制与浏览器 CDP** | 变化门控截屏、系统剪贴板、打开文件/网址/应用、系统通知、窗口与进程管理；`browser_navigate_snapshot` 支持 `auto_launch` 拉起独立端口隔离配置目录的 Chrome/Edge 调试实例，不干扰日常浏览器。 |
 | **运维、Docker 与多节点 Mesh** | 集群主机监控（`ops_sys_info`）、Docker 容器状态/日志/启停（带守护进程/权限错误分级），以及穿透 NAT/防火墙的**反向 WebSocket 组网**（`/ws/node`）。 |
 | **零信任安全与双语 Web 控制台** | 内嵌 React Web 控制台（`/ui`），支持**一键中英文切换**、实时 SSE 调用流、L2 与敏感屏一键审批卡片、多节点 Git Diff 工作台、集群广播 Shell、Token 隔离状态指示与 **`E-STOP (Esc×2)` 急停开关**。 |
@@ -74,21 +74,22 @@
 通过配套的 **`praxlink.apk`**，AI 可以在**免 Root、免数据线**的前提下安全操控真实 Android 手机：
 
 - **双引擎隐身架构**：
-  - **Shizuku 硬件输入（`UID 2000`）**：通过 `InputManager` 注入真实触控/滑动/按键事件，避免常驻无障碍服务指纹。
-  - **按需无障碍 + 自动自愈**：仅在读取界面树（`desktop_snapshot` / `desktop_find` / `click_text`）或敏感屏校验时按需拉起，空闲 60 秒自动关闭，并针对 HyperOS/MIUI 做断连自愈。
+  - **Shizuku 硬件输入 + 特权 `UiAutomation`（`UID 2000`）**：通过 Android 14+ `InputManagerGlobal` / `InputManager` 注入真实触控、零惯性 **`HeldDrag`**（`mode="held_drag"`、`hold_end_ms`）与按键事件，并直接经由 Shizuku `UiAutomation` 读取控件树（`FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES`、空闲 60 秒自动断开、384 KiB Binder 负载自适应裁剪），Shizuku 授权后**无需开启系统无障碍服务**即可完成全链路自动化。
+  - **按需无障碍降级 + 自动自愈**：当 Shizuku 不可用或部分 OEM 虚拟屏 `UiAutomation` 树为空时自动降级到按需无障碍，空闲 60 秒自动关闭，并针对 HyperOS/MIUI 做断连自愈。
 - **VirtualDisplay 后台虚拟屏隔离（`screen=1`）**：
   - 可将自动化任务运行在独立离屏虚拟显示器上，不抢占用户当前正在使用的手机主屏。
   - 支持多屏无障碍窗口路由（`windowsOnAllDisplays`）、`ImageReader` 截图兜底、`TRUSTED` 标志优雅降级以及虚拟屏内按包静音与退出自动恢复。
 - **SensitiveScreenGuard 敏感操作安全护栏（默认 Fail-Closed）**：
   - 在点击、滑动、输入前同时检查当前页面语义与点击坐标命中节点（`hitTestNode`）。
   - 遇到支付、转账、密码、验证码、卸载、删除等高危页面自动拦截（同时放行返回/取消等安全逃生动作），必须由 Hub 人工点击 **`ApprovedOnce`（批准一次）** 签发单次令牌后才允许执行。
-- **稳定性与日常运维**：
-  - 点击后动态 **Settle** 校验（`settle_ms` / `skip_settle`），实时判断操作是否真正触发界面变化。
-  - 电池高温熔断保护、Android Keystore AES-GCM 加密锁屏 PIN 自动解锁、内置 **中文 / 英文** 界面切换，以及 GitHub Release 一键自更新。
+- **状态安全、稳定性与日常运维**：
+  - **单调 `seq` + `stale_ref` 防误点与 `outcome_unknown` 断连隔离**：每次快照/查找均分配单调 `seq`，`desktop_click` / `desktop_type` 执行前实时复核节点存在性、前台包名与弹窗遮挡（失效立即返回 `stale_ref`，绝不静默点击旧坐标）；写操作派发后如遇引擎断连，直接返回 `outcome_unknown: true` + `replay_suppressed: true` 并中止 `desktop_batch`，防止重复扣款或误操作。
+  - **零惯性 `HeldDrag` 与小弹窗感知 Settle**：在 `desktop_scroll_at` / `desktop_drag` 中传入 `mode="held_drag"`（`hold_end_ms` 150–500ms）即可主动破 `touchSlop` 并在终点停顿清零 `VelocityTracker` 惯性；点击后 **Settle**（`settle_ms` / `skip_settle`）同步识别新弹出的对话框/权限窗并回传 `popup_detected` 与 `popup_window`。
+  - **内存 `SecretRedactor` 脱敏与日常运维**：自动将密码框输入与锁屏 PIN 纳入内存 LRU 脱敏，统一擦除日志、报错与工具回传中的明文；内置电池高温熔断保护、Keystore AES-GCM 自动解锁、**中文 / 英文** 界面切换与 GitHub Release 一键自更新。
 
-- **纯单台手机模式 + 按需可选穿透组件（默认 ~5 MiB 零膨胀）**：
+- **纯单台手机模式 + 按需可选穿透组件（默认 ~2 MiB 零膨胀）**：
   - **零下载本机 MCP 服务**：内置纯 Kotlin 轻量 Streamable HTTP MCP 服务（`127.0.0.1:8765/mcp`，自动生成随机 Bearer Token），无需外部 Hub 或公网即可直接对接手机本机 **Termux**（Claude Code / OpenClaw / 脚本）；开启局域网监听（`0.0.0.0`）后可零下载直连 **官方 Tailscale App**。
-  - **可选公网穿透按需下载（默认不内置）**：软件内按需一键下载、启停与彻底删除 **Cloudflare Tunnel**（免账号 Quick Tunnel / Token 模式）、**ngrok**（Authtoken / 固定域名）与 **Tailscale Funnel**（`tsbridge`），经 Shizuku 落盘到 `/data/local/tmp/praxlink-addons/` 运行，默认保持极小 APK 体积与低内存占用。
+  - **可选公网穿透按需下载（默认不内置）**：软件内按需一键下载、启停与彻底删除 **Cloudflare Tunnel**（免账号 Quick Tunnel / Token 模式）、**ngrok**（Authtoken / 固定域名）与 **Tailscale Funnel**（`tsbridge`），经 Shizuku 落盘到 `/data/local/tmp/praxlink-addons/` 运行，R8 压缩后 APK 约 2 MiB（CI 硬上限 ≤ 3.0 MiB）。
   - **3 栏分段暗黑工作台 + 可翻动实时日志**：全新 **Hub 组网 / 单机穿透 / 引擎与系统** 三栏切换，底部常驻可自由翻动、一键复制/清空的实时活动终端。
 
 ### 3 步接入 Android 手机
@@ -298,12 +299,12 @@ praxlink install-mcp --target cursor --token replace-with-your-secret-token
 | `desktop_find` | L0 | 按 text/name/role/value/description/`native_id`/`near_text` 定向搜索控件并返回上下文 |
 | `desktop_screenshot` | L0 | 窗口/显示器截图（`virtual_display=true` 自动路由至 Windows 虚拟屏/副屏或 Android VirtualDisplay；支持 0–1000 坐标、`grid` 网格、`crop` 局部放大、`include_base64` 与变化门控 `frame_seq`/`diff_score`） |
 | `desktop_focus_window` | L1 | 将目标桌面窗口或 Android 应用/屏幕置于前台 |
-| `desktop_click` | L1 | 点击 `@snapshot:eN` 控件（支持 `kind`: `click`/`double_click`/`right_click`/`triple_click`/`hover`/`focus`），内置禁用态预检与敏感守卫、`return_snapshot`/`return_screenshot` 及 `settle_ms` |
+| `desktop_click` | L1 | 点击 `@snapshot:eN` 控件（支持 `kind` 点击变体），内置 `seq`/`stale_ref` 代次防误点、禁用态预检与敏感守卫、`return_snapshot`/`return_screenshot` 及小弹窗感知 `settle_ms` |
 | `desktop_type` | L1 | 向 `@snapshot:eN` 控件输入文本，支持 600ms 写后读回校验（`verify_readback`，密码框自动跳过）与单轮操作后观测 |
 | `desktop_press` | L1 | 发送键盘快捷键（`Enter`/`Ctrl+S`/`Cmd+C`）或 Android 系统键（`Back`/`Home`/`Recents`） |
 | `desktop_click_at` | L1 | 0–1000 归一化坐标视觉兜底点击（`headed=true` 屏幕绝对坐标或 `headed=false` 后台窗口相对坐标），支持 `settle_ms`/`grid`/`crop` |
-| `desktop_scroll_at` | L1 | 在窗口或屏幕指定 0–1000 坐标处滚动 |
-| `desktop_drag` | L1 | 在两个控件引用或 0–1000 坐标之间拖拽/滑动，支持自定义 `duration_ms` |
+| `desktop_scroll_at` | L1 | 在窗口或屏幕指定 0–1000 坐标处滚动（Android 支持 `mode="held_drag"` + `hold_end_ms` 零惯性精确滚动） |
+| `desktop_drag` | L1 | 在两个控件引用或 0–1000 坐标之间拖拽/滑动，支持自定义 `duration_ms`（Android 支持 `mode="held_drag"` + `hold_end_ms`） |
 | `desktop_input_paste` | L1 | 剪贴板无损中文/IME 输入（备份 → 粘贴 → 可选回车 → 还原） |
 | `desktop_wait_for` | L0 | 指数退避轮询界面树，直到 `until_text` 出现、`until_gone` 消失或 `until_frame_changed` |
 | `desktop_batch` | L1 | 单轮批量执行最多 12 个确定性步骤（涵盖点击变体、`set_value`/`clear`/`select`/`check`/`uncheck`/`toggle`/`expand`/`collapse`/`scroll_to`、输入、断言、`extract`、`repeat_until`），支持 `if_text` 条件执行、防卡死/防兜圈熔断与 `dry_run` |

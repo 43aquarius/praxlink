@@ -1,17 +1,31 @@
 package com.forgedock.node.shizuku
 
+import android.accessibilityservice.AccessibilityServiceInfo
+import android.app.UiAutomation
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.hardware.input.InputManager
+import android.os.Build
+import android.os.Handler
+import android.os.HandlerThread
+import android.os.Looper
 import android.os.SystemClock
 import android.view.InputDevice
 import android.view.InputEvent
 import android.view.KeyCharacterMap
 import android.view.KeyEvent
 import android.view.MotionEvent
+import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
+import com.forgedock.node.a11y.AccessibilityTreeEngine
+import com.forgedock.node.exec.HeldDragPlanner
+import org.json.JSONArray
+import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.lang.reflect.Method
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.PI
 import kotlin.math.hypot
 import kotlin.math.max
@@ -20,26 +34,37 @@ import kotlin.system.exitProcess
 
 /**
  * Privileged Shizuku UserService running as UID 2000 (`shell`).
- * Injects hardware-level MotionEvents/KeyEvents via InputManager reflection (5-15ms, no fork),
- * supports displayId routing for Android VirtualDisplay, human-like swipe curves,
- * multi-touch pinch, BAL-free app launch, and lock-screen PIN unlock.
+ *
+ * - Hardware-level input injection via InputManagerGlobal (Android 14+) / InputManager reflection
+ * - Zero-inertia HeldDrag trajectory injection (touchSlop break + terminal hold heartbeats)
+ * - Privileged UiAutomation accessibility tree inspection without enabling System Accessibility,
+ *   using FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES, 60s idle auto-disconnect, strict node
+ *   recycling, and 384 KiB Binder payload capping.
  */
 class ShizukuUserService : IShizukuControl.Stub() {
 
-    private val inputManager: InputManager? by lazy {
-        runCatching {
-            val getInstance = InputManager::class.java.getMethod("getInstance")
-            getInstance.invoke(null) as? InputManager
-        }.getOrNull()
+    companion object {
+        private const val UI_AUTO_IDLE_DISCONNECT_MS = 60_000L
+        private const val MAX_BINDER_JSON_BYTES = 384 * 1024
     }
 
-    private val injectMethod: Method? by lazy {
-        runCatching {
-            InputManager::class.java.getMethod(
+    private data class InputInjector(val instance: Any, val injectMethod: Method)
+
+    private val inputInjector: InputInjector? by lazy {
+        resolveInputInjector("android.hardware.input.InputManagerGlobal")
+            ?: resolveInputInjector(InputManager::class.java.name)
+    }
+
+    private fun resolveInputInjector(className: String): InputInjector? {
+        return runCatching {
+            val cls = Class.forName(className)
+            val inst = cls.getMethod("getInstance").invoke(null) ?: return null
+            val method = cls.getMethod(
                 "injectInputEvent",
                 InputEvent::class.java,
                 Int::class.javaPrimitiveType
             )
+            InputInjector(inst, method)
         }.getOrNull()
     }
 
@@ -49,6 +74,148 @@ class ShizukuUserService : IShizukuControl.Stub() {
         }.getOrNull()
     }
 
+    // ---- UiAutomation lifecycle (UID 2000) ----
+    private val uiAutoLock = Any()
+    private val treeEngine = AccessibilityTreeEngine()
+    private val lastAnyEventUptimeMs = AtomicLong(0L)
+    private val lastContentEventUptimeMs = AtomicLong(0L)
+
+    @Volatile
+    private var uiAutoThread: HandlerThread? = null
+
+    @Volatile
+    private var uiAutoHandler: Handler? = null
+
+    @Volatile
+    private var uiAutomation: UiAutomation? = null
+
+    private val idleDisconnectRunnable = Runnable {
+        synchronized(uiAutoLock) {
+            disconnectUiAutomationLocked()
+        }
+    }
+
+    private fun ensureUiAutomationLocked(): UiAutomation {
+        uiAutomation?.let { return it }
+
+        var thread = uiAutoThread
+        if (thread == null || !thread.isAlive) {
+            thread = HandlerThread("PraxLinkUiAuto").apply {
+                isDaemon = true
+                start()
+            }
+            uiAutoThread = thread
+            uiAutoHandler = Handler(thread.looper)
+        }
+        val looper = thread.looper
+
+        val connCls = Class.forName("android.app.UiAutomationConnection")
+        val connIface = Class.forName("android.app.IUiAutomationConnection")
+        val conn = connCls.getDeclaredConstructor().newInstance()
+
+        val uaCtor = UiAutomation::class.java.getDeclaredConstructor(Looper::class.java, connIface)
+        uaCtor.isAccessible = true
+        val ua = uaCtor.newInstance(looper, conn)
+
+        // Prefer FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES so existing user services keep working
+        val connectWithFlags = runCatching {
+            UiAutomation::class.java.getDeclaredMethod("connect", Int::class.javaPrimitiveType).apply {
+                isAccessible = true
+            }
+        }.getOrNull()
+        if (connectWithFlags != null) {
+            connectWithFlags.invoke(ua, UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES)
+        } else {
+            val connectNoArg = UiAutomation::class.java.getDeclaredMethod("connect").apply {
+                isAccessible = true
+            }
+            connectNoArg.invoke(ua)
+        }
+
+        runCatching {
+            val info = ua.serviceInfo
+            if (info != null) {
+                info.eventTypes = AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED or
+                    AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED
+                info.flags = info.flags or
+                    AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS or
+                    AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS or
+                    AccessibilityServiceInfo.FLAG_INCLUDE_NOT_IMPORTANT_VIEWS
+                ua.serviceInfo = info
+            }
+        }
+
+        runCatching {
+            ua.setOnAccessibilityEventListener { event ->
+                val now = SystemClock.uptimeMillis()
+                lastAnyEventUptimeMs.set(now)
+                val pkg = event?.packageName?.toString().orEmpty()
+                if (pkg != "com.android.systemui") {
+                    lastContentEventUptimeMs.set(now)
+                }
+            }
+        }
+
+        uiAutomation = ua
+        return ua
+    }
+
+    private fun disconnectUiAutomationLocked() {
+        uiAutoHandler?.removeCallbacks(idleDisconnectRunnable)
+        val ua = uiAutomation ?: return
+        uiAutomation = null
+        runCatching { ua.setOnAccessibilityEventListener(null) }
+        runCatching {
+            val m = UiAutomation::class.java.getDeclaredMethod("disconnect").apply {
+                isAccessible = true
+            }
+            m.invoke(ua)
+        }
+    }
+
+    private fun makeProvider(ua: UiAutomation): AccessibilityTreeEngine.WindowProvider {
+        return object : AccessibilityTreeEngine.WindowProvider {
+            override fun rootInActiveWindow(): AccessibilityNodeInfo? {
+                return runCatching { ua.rootInActiveWindow }.getOrNull()
+            }
+
+            override fun windows(): List<AccessibilityWindowInfo> {
+                return runCatching { ua.windows ?: emptyList() }.getOrDefault(emptyList())
+            }
+
+            override fun windowsOnDisplay(displayId: Int): List<AccessibilityWindowInfo> {
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return emptyList()
+                return runCatching { ua.windowsOnAllDisplays.get(displayId) ?: emptyList() }.getOrDefault(emptyList())
+            }
+        }
+    }
+
+    private fun <T> withUiAutomation(block: (AccessibilityTreeEngine.WindowProvider) -> T): T {
+        synchronized(uiAutoLock) {
+            uiAutoHandler?.removeCallbacks(idleDisconnectRunnable)
+            var attempt = 0
+            while (true) {
+                try {
+                    val ua = ensureUiAutomationLocked()
+                    return block(makeProvider(ua))
+                } catch (e: Throwable) {
+                    val msg = e.message.orEmpty().lowercase()
+                    val disconnected = msg.contains("not connected") || msg.contains("disconnected")
+                    if (attempt == 0 && disconnected) {
+                        attempt++
+                        disconnectUiAutomationLocked()
+                        continue
+                    }
+                    throw e
+                } finally {
+                    if (uiAutomation != null) {
+                        uiAutoHandler?.postDelayed(idleDisconnectRunnable, UI_AUTO_IDLE_DISCONNECT_MS)
+                    }
+                }
+            }
+        }
+    }
+
     private fun applyDisplayId(event: InputEvent, displayId: Int) {
         if (displayId > 0) {
             runCatching { setDisplayIdMethod?.invoke(event, displayId) }
@@ -56,16 +223,21 @@ class ShizukuUserService : IShizukuControl.Stub() {
     }
 
     private fun injectEvent(event: InputEvent, displayId: Int = 0): Boolean {
-        val im = inputManager ?: return false
-        val method = injectMethod ?: return false
+        val inj = inputInjector ?: return false
         applyDisplayId(event, displayId)
         return runCatching {
             // INJECT_INPUT_EVENT_MODE_WAIT_FOR_FINISH = 2
-            (method.invoke(im, event, 2) as? Boolean) ?: true
+            (inj.injectMethod.invoke(inj.instance, event, 2) as? Boolean) ?: true
         }.getOrDefault(false)
     }
 
     override fun destroy() {
+        synchronized(uiAutoLock) {
+            disconnectUiAutomationLocked()
+            runCatching { uiAutoThread?.quitSafely() }
+            uiAutoThread = null
+            uiAutoHandler = null
+        }
         exitProcess(0)
     }
 
@@ -154,7 +326,6 @@ class ShizukuUserService : IShizukuControl.Stub() {
         val dx = x2 - x1
         val dy = y2 - y1
         val dist = hypot(dx.toDouble(), dy.toDouble()).toFloat().coerceAtLeast(1f)
-        // Unit perpendicular vector for subtle human micro-arc (<= 1.5px, 0 at endpoints)
         val perpX = -dy / dist
         val perpY = dx / dist
         val jitterAmp = if (dist > 60f) 1.4f else 0f
@@ -163,7 +334,7 @@ class ShizukuUserService : IShizukuControl.Stub() {
         for (i in 1..steps) {
             val t = i.toFloat() / steps.toFloat()
             val inv = 1f - t
-            val eased = 1f - inv * inv * inv // cubic ease-out
+            val eased = 1f - inv * inv * inv
             val wobble = (sin(t * PI) * jitterAmp).toFloat()
             val cx = x1 + dx * eased + perpX * wobble
             val cy = y1 + dy * eased + perpY * wobble
@@ -182,6 +353,58 @@ class ShizukuUserService : IShizukuControl.Stub() {
         val upOk = injectEvent(up, displayId)
         up.recycle()
         return upOk
+    }
+
+    override fun injectHeldDrag(
+        x1: Float,
+        y1: Float,
+        x2: Float,
+        y2: Float,
+        durationMs: Int,
+        holdEndMs: Int,
+        dpi: Int,
+        displayId: Int
+    ): Boolean {
+        val plan = HeldDragPlanner.plan(
+            x1 = x1,
+            y1 = y1,
+            x2 = x2,
+            y2 = y2,
+            durationMs = durationMs,
+            holdEndMs = holdEndMs,
+            dpi = dpi
+        )
+        val downTime = SystemClock.uptimeMillis()
+        for (step in plan) {
+            val action = when (step.kind) {
+                HeldDragPlanner.StepKind.DOWN -> MotionEvent.ACTION_DOWN
+                HeldDragPlanner.StepKind.UP -> MotionEvent.ACTION_UP
+                HeldDragPlanner.StepKind.SLOP_BREAK,
+                HeldDragPlanner.StepKind.MOVE,
+                HeldDragPlanner.StepKind.HOLD_HEARTBEAT -> MotionEvent.ACTION_MOVE
+            }
+            val eventTime = if (step.kind == HeldDragPlanner.StepKind.DOWN) downTime else SystemClock.uptimeMillis()
+            val ev = MotionEvent.obtain(downTime, eventTime, action, step.x, step.y, 0).apply {
+                source = InputDevice.SOURCE_TOUCHSCREEN
+            }
+            val ok = injectEvent(ev, displayId)
+            ev.recycle()
+            if (!ok) {
+                if (step.kind == HeldDragPlanner.StepKind.DOWN) {
+                    val dispFlag = if (displayId > 0) "-d $displayId " else ""
+                    val totalDur = durationMs.coerceIn(80, 4500) + HeldDragPlanner.clampHoldEndMs(holdEndMs)
+                    return runShell(
+                        "input ${dispFlag}swipe ${x1.toInt()} ${y1.toInt()} ${x2.toInt()} ${y2.toInt()} $totalDur",
+                        8
+                    ).first == 0
+                }
+                return false
+            }
+            if (step.delayAfterMs > 0L) {
+                Thread.sleep(step.delayAfterMs)
+            }
+        }
+        return true
     }
 
     override fun injectPinch(
@@ -340,11 +563,12 @@ class ShizukuUserService : IShizukuControl.Stub() {
             for (ch in pin) {
                 val kc = KeyEvent.KEYCODE_0 + (ch - '0')
                 if (!injectKeyEvent(kc)) return false
-                Thread.sleep(75)
+                Thread.sleep(90)
             }
+            Thread.sleep(120)
         } else {
             if (!inputText(pin)) return false
-            Thread.sleep(100)
+            Thread.sleep(120)
         }
         injectKeyEvent(KeyEvent.KEYCODE_ENTER)
         return true
@@ -367,13 +591,201 @@ class ShizukuUserService : IShizukuControl.Stub() {
         )
         val comp = resolved.trim()
         if (comp.contains("/") && !comp.contains(" ")) {
-            val res = runShell("am start ${dispFlag}-a android.intent.action.MAIN -c android.intent.category.LAUNCHER -f 0x10200000 -n $comp </dev/null >/dev/null 2>&1", 6)
+            val res = runShell(
+                "am start ${dispFlag}-a android.intent.action.MAIN -c android.intent.category.LAUNCHER -f 0x10200000 -n $comp </dev/null >/dev/null 2>&1",
+                6
+            )
             if (res.first == 0) return true
         }
         // `monkey` cannot target secondary/virtual displays; fail closed instead of launching onto display 0.
         if (displayId > 0) return false
         val monkeyCmd = "monkey -p $safePkg -c android.intent.category.LAUNCHER 1 </dev/null >/dev/null 2>&1"
         return runShell(monkeyCmd, 6).first == 0
+    }
+
+    // ---- Privileged UiAutomation IPC methods (AIDL 20..31) ----
+
+    override fun isUiAutomationReady(): Boolean {
+        return runCatching {
+            withUiAutomation { provider ->
+                provider.rootInActiveWindow() != null || provider.windows().isNotEmpty()
+            }
+        }.getOrDefault(false)
+    }
+
+    override fun uiCaptureSnapshot(
+        screenW: Int,
+        screenH: Int,
+        maxDepth: Int,
+        interactiveOnly: Boolean,
+        compact: Boolean,
+        rootRef: String?,
+        previousFrame: String?,
+        visibleOnly: Boolean,
+        displayId: Int,
+        textLimit: Int,
+        maxTreeNodes: Int
+    ): String {
+        return withUiAutomation { provider ->
+            var curMaxNodes = maxTreeNodes.coerceIn(10, 2000)
+            var curTextLimit = textLimit.coerceIn(16, 4000)
+            var capped = false
+            var serialized = ""
+            for (pass in 0 until 4) {
+                val obj = treeEngine.captureSnapshot(
+                    provider = provider,
+                    screenW = screenW,
+                    screenH = screenH,
+                    maxDepth = maxDepth,
+                    interactiveOnly = interactiveOnly,
+                    compact = compact,
+                    rootRef = rootRef?.ifBlank { null },
+                    previousFrame = previousFrame?.ifBlank { null },
+                    visibleOnly = visibleOnly,
+                    displayId = displayId,
+                    textLimit = curTextLimit,
+                    maxTreeNodes = curMaxNodes
+                )
+                if (capped) {
+                    obj.put("truncated", true)
+                    obj.put("binder_capped", true)
+                }
+                serialized = obj.toString()
+                if (serialized.toByteArray(Charsets.UTF_8).size <= MAX_BINDER_JSON_BYTES || pass == 3) {
+                    break
+                }
+                capped = true
+                curMaxNodes = (curMaxNodes / 2).coerceAtLeast(25)
+                curTextLimit = (curTextLimit / 2).coerceAtLeast(64)
+            }
+            serialized
+        }
+    }
+
+    override fun uiFindElements(
+        screenW: Int,
+        screenH: Int,
+        text: String?,
+        name: String?,
+        description: String?,
+        role: String?,
+        nativeId: String?,
+        exact: Boolean,
+        rootRef: String?,
+        limit: Int,
+        first: Boolean,
+        countOnly: Boolean,
+        visibleOnly: Boolean,
+        includeContext: Boolean,
+        nearText: String?,
+        displayId: Int
+    ): String {
+        return withUiAutomation { provider ->
+            val obj = treeEngine.findElements(
+                provider = provider,
+                screenW = screenW,
+                screenH = screenH,
+                text = text?.ifBlank { null },
+                name = name?.ifBlank { null },
+                description = description?.ifBlank { null },
+                role = role?.ifBlank { null },
+                nativeId = nativeId?.ifBlank { null },
+                exact = exact,
+                rootRef = rootRef?.ifBlank { null },
+                limit = limit,
+                first = first,
+                countOnly = countOnly,
+                visibleOnly = visibleOnly,
+                includeContext = includeContext,
+                nearText = nearText?.ifBlank { null },
+                displayId = displayId
+            )
+            var serialized = obj.toString()
+            if (serialized.toByteArray(Charsets.UTF_8).size > MAX_BINDER_JSON_BYTES) {
+                val arr = obj.optJSONArray("matches")
+                if (arr != null && arr.length() > 1) {
+                    var keep = arr.length()
+                    while (keep > 1 && serialized.toByteArray(Charsets.UTF_8).size > MAX_BINDER_JSON_BYTES) {
+                        keep = (keep * 2 / 3).coerceAtLeast(1)
+                        val trimmed = JSONArray()
+                        for (i in 0 until keep) trimmed.put(arr.get(i))
+                        obj.put("matches", trimmed)
+                        obj.put("count", trimmed.length())
+                        obj.put("truncated", true)
+                        obj.put("binder_capped", true)
+                        serialized = obj.toString()
+                    }
+                }
+            }
+            serialized
+        }
+    }
+
+    override fun uiInspectPage(
+        screenW: Int,
+        screenH: Int,
+        pageRegex: String?,
+        displayId: Int
+    ): String {
+        return withUiAutomation { provider ->
+            val regex = pageRegex?.ifBlank { null }?.let { Regex(it) }
+            treeEngine.inspectPageSensitivity(provider, screenW, screenH, regex, displayId)
+                .toJson()
+                .toString()
+        }
+    }
+
+    override fun uiHitTest(
+        px: Float,
+        py: Float,
+        screenW: Int,
+        screenH: Int,
+        displayId: Int
+    ): String {
+        return withUiAutomation { provider ->
+            val hit = treeEngine.hitTestNode(provider, px, py, screenW, screenH, displayId)
+            hit?.toJson()?.toString() ?: ""
+        }
+    }
+
+    override fun uiInspectRef(refId: String, screenW: Int, screenH: Int): String {
+        return withUiAutomation { provider ->
+            treeEngine.inspectRef(provider, refId, screenW, screenH).toJson().toString()
+        }
+    }
+
+    override fun uiPerformActionClickRef(refId: String): Boolean {
+        return withUiAutomation { provider ->
+            treeEngine.performActionClickRef(provider, refId)
+        }
+    }
+
+    override fun uiSetTextOnFocusedOrRef(refId: String?, text: String, displayId: Int): Boolean {
+        return withUiAutomation { provider ->
+            treeEngine.setTextOnFocusedOrRef(provider, refId?.ifBlank { null }, text, displayId)
+        }
+    }
+
+    override fun uiListWindows(displayId: Int): String {
+        return withUiAutomation { provider ->
+            treeEngine.listWindowsJson(provider, displayId).toString()
+        }
+    }
+
+    override fun uiLastEventUptimeMs(contentOnly: Boolean): Long {
+        return if (contentOnly) lastContentEventUptimeMs.get() else lastAnyEventUptimeMs.get()
+    }
+
+    override fun uiDisconnect() {
+        synchronized(uiAutoLock) {
+            disconnectUiAutomationLocked()
+        }
+    }
+
+    override fun uiIsFocusedPassword(displayId: Int): Boolean {
+        return withUiAutomation { provider ->
+            treeEngine.isFocusedNodePassword(provider, displayId)
+        }
     }
 
     override fun takeScreenshotPng(): ByteArray {

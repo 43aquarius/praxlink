@@ -184,7 +184,7 @@ jobs:
             "praxlink.exe (Windows x86_64):dist/praxlink.exe:24.0" \
             "praxlink-linux.tar.gz (Linux x86_64):dist/praxlink-linux.tar.gz:12.5" \
             "praxlink-macos.tar.gz (macOS arm64):dist/praxlink-macos.tar.gz:9.5" \
-            "praxlink.apk (Android Release):dist/praxlink.apk:6.0" \
+            "praxlink.apk (Android Release):dist/praxlink.apk:3.0" \
             "tsbridge-android-arm64:dist/tsbridge-android-arm64:25.0" \
             "tsbridge-linux-amd64:dist/tsbridge-linux-amd64:25.0" \
             "tsbridge-linux-arm64:dist/tsbridge-linux-arm64:25.0" \

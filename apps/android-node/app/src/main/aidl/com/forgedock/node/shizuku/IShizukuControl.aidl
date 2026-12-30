@@ -20,4 +20,17 @@ interface IShizukuControl {
     boolean unlockWithPin(String pin) = 16;
     boolean injectKeyEventDisplay(int keyCode, int displayId) = 17;
     String getTopPackage(int displayId) = 18;
+    boolean injectHeldDrag(float x1, float y1, float x2, float y2, int durationMs, int holdEndMs, int dpi, int displayId) = 19;
+    boolean isUiAutomationReady() = 20;
+    String uiCaptureSnapshot(int screenW, int screenH, int maxDepth, boolean interactiveOnly, boolean compact, String rootRef, String previousFrame, boolean visibleOnly, int displayId, int textLimit, int maxTreeNodes) = 21;
+    String uiFindElements(int screenW, int screenH, String text, String name, String description, String role, String nativeId, boolean exact, String rootRef, int limit, boolean first, boolean countOnly, boolean visibleOnly, boolean includeContext, String nearText, int displayId) = 22;
+    String uiInspectPage(int screenW, int screenH, String pageRegex, int displayId) = 23;
+    String uiHitTest(float px, float py, int screenW, int screenH, int displayId) = 24;
+    String uiInspectRef(String refId, int screenW, int screenH) = 25;
+    boolean uiPerformActionClickRef(String refId) = 26;
+    boolean uiSetTextOnFocusedOrRef(String refId, String text, int displayId) = 27;
+    String uiListWindows(int displayId) = 28;
+    long uiLastEventUptimeMs(boolean contentOnly) = 29;
+    void uiDisconnect() = 30;
+    boolean uiIsFocusedPassword(int displayId) = 31;
 }

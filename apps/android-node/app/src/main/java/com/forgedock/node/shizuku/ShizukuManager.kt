@@ -49,9 +49,15 @@ object ShizukuManager {
         }
     }
 
+    fun invalidate() {
+        service = null
+        bound = false
+    }
+
     fun ensureBound(context: Context): IShizukuControl? {
         service?.let {
             if (runCatching { it.ping() }.getOrDefault(false)) return it
+            invalidate()
         }
         if (!hasPermission()) return null
 
@@ -77,7 +83,7 @@ object ShizukuManager {
     fun statusSummary(): String = when {
         !isShizukuRunning() -> "Not running (start Shizuku app via Wireless Debugging)"
         !hasPermission() -> "Running (tap Authorize Shizuku)"
-        service != null -> "Active & Bound (UID 2000 HW Input Ready)"
+        service != null -> "Active & Bound (UID 2000 HW Input + UiAutomation Ready)"
         else -> "Authorized (binds on demand)"
     }
 

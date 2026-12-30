@@ -77,3 +77,17 @@ dependencies {
     implementation("dev.rikka.shizuku:api:13.1.5")
     implementation("dev.rikka.shizuku:provider:13.1.5")
 }
+
+afterEvaluate {
+    tasks.register<JavaExec>("runPureUnitTests") {
+        group = "verification"
+        description = "Runs zero-dependency pure-Kotlin JVM unit tests for Android executor logic"
+        dependsOn("compileDebugUnitTestKotlin")
+        mainClass.set("com.forgedock.node.PureUnitTestRunnerKt")
+        classpath = files(
+            tasks.named("compileDebugKotlin").map { it.outputs.files },
+            tasks.named("compileDebugUnitTestKotlin").map { it.outputs.files },
+            configurations.named("debugUnitTestRuntimeClasspath")
+        )
+    }
+}

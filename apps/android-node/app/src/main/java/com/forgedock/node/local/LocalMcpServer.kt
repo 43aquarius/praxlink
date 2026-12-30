@@ -4,6 +4,7 @@ import android.content.Context
 import com.forgedock.node.BuildConfig
 import com.forgedock.node.NodeConfig
 import com.forgedock.node.exec.AndroidToolExecutor
+import com.forgedock.node.exec.SecretRedactor
 import com.forgedock.node.mesh.MeshClientService
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -197,7 +198,7 @@ class LocalMcpServer(private val context: Context) {
                         put("isError", false)
                     })
                 } catch (e: Throwable) {
-                    val msg = e.message ?: e.javaClass.simpleName
+                    val msg = SecretRedactor.redact(e.message ?: e.javaClass.simpleName)
                     MeshClientService.appendLog("Local MCP ERR $toolName: $msg")
                     jsonRpcResult(id, JSONObject().apply {
                         put("content", JSONArray().put(JSONObject().apply {
@@ -361,7 +362,8 @@ class LocalMcpServer(private val context: Context) {
             put("timeout_ms", prop("integer", "Timeout in ms (default 5000)"))
         }))
         put(toolDef("desktop_click", "Click a UI element by ref from desktop_snapshot/desktop_find.", JSONObject().apply {
-            put("ref", prop("string", "Element ref such as e12"))
+            put("ref", prop("string", "Element ref such as @s123456:e12"))
+            put("seq", prop("integer", "Optional snapshot generation seq to reject stale clicks"))
             put("settle_ms", prop("integer", "Optional settle wait ms"))
         }, listOf("ref")))
         put(toolDef("desktop_click_at", "Tap at normalized 0..1000 coordinates.", JSONObject().apply {
@@ -375,11 +377,15 @@ class LocalMcpServer(private val context: Context) {
             put("y", prop("number", "Y in 0..1000"))
             put("direction", prop("string", "up | down | left | right"))
             put("distance", prop("number", "Scroll distance in 0..1000"))
+            put("mode", prop("string", "normal | held_drag (zero-inertia scroll)"))
+            put("hold_end_ms", prop("integer", "Terminal hold ms for held_drag (150..500, default 220)"))
         }))
         put(toolDef("desktop_drag", "Drag/swipe between two normalized 0..1000 points.", JSONObject().apply {
             put("x1", prop("number", "Start X")); put("y1", prop("number", "Start Y"))
             put("x2", prop("number", "End X")); put("y2", prop("number", "End Y"))
             put("duration_ms", prop("integer", "Swipe duration ms"))
+            put("mode", prop("string", "normal | held_drag (zero-inertia drag)"))
+            put("hold_end_ms", prop("integer", "Terminal hold ms for held_drag (150..500, default 220)"))
         }, listOf("x1", "y1", "x2", "y2")))
         put(toolDef("desktop_type", "Type or paste text into focused field.", JSONObject().apply {
             put("text", prop("string", "Text to input"))

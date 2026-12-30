@@ -47,7 +47,7 @@ Why PraxLink?
 | :--- | :--- |
 | **Code, Git & Async Shell** | Workspace-jailed file read/write/patch/glob/grep, Git status & side-by-side diffs, and `shell_exec` with automatic 8s→async `job_id` handoff (`job_poll` / `job_kill`) and a 300s process-tree watchdog. |
 | **Hybrid Desktop GUI (A11y + Visual)** | Embedded `vercel-labs/agent-desktop` (Windows UIA / macOS AX / Linux AT-SPI) with `tree_status` (`rich`/`thin`/`empty`) detection, targeted `desktop_find` (with `near_text` & row context), `desktop_batch` (up to 12 actions + `dry_run`), 0–1000 visual coordinate fallback with `grid` & `crop`, `FrameChangeGate` change-gated screenshots, and clipboard-safe `desktop_input_paste` for CJK/IME. |
-| **Android Dual-Engine Node** | Native `praxlink.apk` featuring **Shizuku UID 2000 stealth hardware input** (`InputManager`) + **on-demand Accessibility** (auto-OFF after 60s idle & HyperOS auto-heal), background **VirtualDisplay isolation (`screen=1`)** with per-app audio muting/restore, **SensitiveScreenGuard** interception, post-click dynamic **Settle** verification, thermal guard, Keystore AES-GCM auto-unlock, in-app self-update, and bilingual Chinese/English UI. |
+| **Android Dual-Engine Node** | Native `praxlink.apk` (~2 MiB R8-shrunk, ≤ 3 MiB CI budget) featuring **Shizuku UID 2000 stealth hardware input (`InputManagerGlobal`) + privileged `UiAutomation`** (zero System Accessibility required, 60s idle disconnect, 384 KiB Binder cap) with **on-demand Accessibility** fallback, **HeldDrag** zero-inertia scrolling, monotonic **`seq` / `stale_ref`** anti-stale-click guards, **`outcome_unknown`** disconnect isolation, background **VirtualDisplay (`screen=1`)**, **SensitiveScreenGuard** + in-memory **SecretRedactor**, popup-aware **Settle**, thermal guard, Keystore AES-GCM auto-unlock, and bilingual UI. |
 | **PC Control & Browser CDP** | Change-gated screenshots, system clipboard, app/URL opener, OS notifications, window/process management, plus Chrome/Edge **CDP** navigation & DOM snapshots with `auto_launch` and isolated per-port profiles. |
 | **Ops, Docker & Multi-Node Mesh** | Fleet telemetry (`ops_sys_info`), Docker ps/logs/actions with daemon diagnostics, and an outbound **Reverse WebSocket Mesh** (`/ws/node`) linking NAT-behind workstations, Linux VPSes, and Android devices to one Hub. |
 | **Zero-Trust Security & Bilingual Console** | Built-in React Web Console (`/ui`) with **Chinese / English** toggle, live SSE stream, one-click L2 HITL & Android Guard approval cards, Git Diff workbench, fleet broadcast shell, role-scoped token isolation, and **Emergency Stop (`Esc×2`)**. |
@@ -74,21 +74,22 @@ Why PraxLink?
 PraxLink extends the same MCP toolset to real Android smartphones via **`praxlink.apk`**—no root, no ADB cable, and zero extra PC daemon required:
 
 - **Dual-Engine Stealth Architecture**:
-  - **Shizuku Hardware Input (`UID 2000`)**: Dispatches real `InputManager` touch/swipe/key events without exposing an always-on Accessibility fingerprint.
-  - **On-Demand Accessibility + Auto-Heal**: Automatically wakes Accessibility only when UI tree inspection (`desktop_snapshot` / `desktop_find` / `click_text`) or guard verification is needed, turns it OFF after 60s idle, and recovers cleanly on HyperOS/MIUI.
+  - **Shizuku Hardware Input + Privileged `UiAutomation` (`UID 2000`)**: Dispatches real `InputManagerGlobal` (Android 14+) / `InputManager` touch, zero-inertia **`HeldDrag`** (`mode="held_drag"`, `hold_end_ms`), and key events, and reads live Accessibility trees directly via Shizuku `UiAutomation` (`FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES`, 60s idle auto-disconnect, 384 KiB Binder payload cap)—requiring **zero System Accessibility** in standard Shizuku mode.
+  - **On-Demand Accessibility Fallback + Auto-Heal**: Automatically falls back to on-demand Accessibility if Shizuku is unavailable or on OEM virtual displays where `UiAutomation` returns empty, turns it OFF after 60s idle, and recovers cleanly on HyperOS/MIUI.
 - **Background VirtualDisplay Isolation (`screen=1`)**:
   - Launch and operate apps on a dedicated off-screen VirtualDisplay so background automation never hijacks the phone screen you are currently using.
   - Supports multi-display Accessibility window routing (`windowsOnAllDisplays`), `ImageReader` screenshot fallback, `TRUSTED` flag graceful downgrade, and per-app audio muting with automatic restore.
 - **SensitiveScreenGuard (Fail-Closed Safety)**:
   - Inspects both active page semantics and exact coordinate targets (`hitTestNode`) before taps, swipes, or text input.
   - Automatically blocks payment, transfer, password, OTP, uninstall, and destructive screens (while allowing safe escape actions like Back/Cancel), requiring explicit Hub-side **`ApprovedOnce`** sign-off to proceed.
-- **Reliability & Daily Ops**:
-  - Dynamic post-click **Settle** verification (`settle_ms` / `skip_settle`) detects whether a tap actually changed UI state.
-  - Battery temperature thermal throttling guard, Android Keystore AES-GCM encrypted lock-screen auto-unlock, bilingual **Chinese / English** UI, and one-tap GitHub Release self-update.
+- **Reliability, State Safety & Daily Ops**:
+  - **Monotonic `seq` + `stale_ref` Guard & `outcome_unknown` Isolation**: Every snapshot/find emits a monotonic `seq`; `desktop_click` / `desktop_type` re-verify live node existence, foreground package, and overlay occlusion before dispatch (rejecting drifted refs with `stale_ref`), while mid-dispatch Binder disconnects return `outcome_unknown: true` + `replay_suppressed: true` and immediately halt `desktop_batch` to prevent duplicate actions.
+  - **Zero-Inertia `HeldDrag` & Popup-Aware Settle**: Pass `mode="held_drag"` (`hold_end_ms`, 150–500ms) on `desktop_scroll_at` / `desktop_drag` to break `touchSlop` and zero out Android `VelocityTracker` inertia; post-click **Settle** (`settle_ms` / `skip_settle`) also detects newly appearing dialogs/sheets (`popup_detected` + `popup_window`).
+  - **In-Memory `SecretRedactor` & Daily Ops**: Automatically scrubs password-field inputs and Keystore AES-GCM unlock PINs from logs, errors, and tool outputs; includes battery thermal throttling guard, bilingual **Chinese / English** UI, and one-tap GitHub Release self-update.
 
-- **Standalone Single-Phone Mode & On-Demand Tunnel Add-ons (~5 MiB Zero-Bloat APK)**:
+- **Standalone Single-Phone Mode & On-Demand Tunnel Add-ons (~2 MiB Zero-Bloat APK)**:
   - **Zero-download local MCP server**: Built-in pure-Kotlin Streamable HTTP MCP server (`127.0.0.1:8765/mcp` with auto-generated Bearer Token) lets local **Termux** agents (Claude Code, OpenClaw, scripts) or devices over the **official Tailscale app** (`0.0.0.0` bind) control the phone directly—no Hub or public internet required.
-  - **Optional on-demand cloud tunnels (not bundled by default)**: Download, start, stop, and delete **Cloudflare Tunnel** (Quick Tunnel or Named Tunnel), **ngrok**, or **Tailscale Funnel** (`tsbridge`) directly inside the app via Shizuku (`/data/local/tmp/praxlink-addons/`), keeping the default APK tiny (~5 MiB) and memory footprint minimal.
+  - **Optional on-demand cloud tunnels (not bundled by default)**: Download, start, stop, and delete **Cloudflare Tunnel** (Quick Tunnel or Named Tunnel), **ngrok**, or **Tailscale Funnel** (`tsbridge`) directly inside the app via Shizuku (`/data/local/tmp/praxlink-addons/`), keeping the R8-minified APK tiny (~2 MiB, CI hard cap ≤ 3.0 MiB) and memory footprint minimal.
   - **3-Tab Obsidian UI & Scrollable Live Logs**: Clean segmented tabs (**Hub Mesh / Standalone / Engine**) with a docked, smooth-scrolling live activity terminal (Copy & Clear).
 
 ### Connect an Android Phone in 3 Steps
@@ -298,12 +299,12 @@ PraxLink ships with **41 native tools** across 5 domains. Risk levels: **L0** (r
 | `desktop_find` | L0 | Targeted element search by text, name, role, value, description, `native_id`, or `near_text` row anchor with context |
 | `desktop_screenshot` | L0 | Capture window/display JPEG (`virtual_display=true` routes to Windows VDD / secondary monitor or Android VirtualDisplay) with 0–1000 metadata, `grid` overlay, `crop` zoom, `include_base64`, and change-gated `frame_seq`/`diff_score` |
 | `desktop_focus_window` | L1 | Bring a desktop window or Android app/display to the foreground |
-| `desktop_click` | L1 | Click (`click`/`double_click`/`right_click`/`triple_click`/`hover`/`focus` via `kind`) an `@snapshot:eN` ref with preflight disabled-state & guard checks, `return_snapshot`/`return_screenshot`, and `settle_ms` |
+| `desktop_click` | L1 | Click (`click`/`double_click`/`right_click`/`triple_click`/`hover`/`focus` via `kind`) an `@snapshot:eN` ref with `seq`/`stale_ref` generation guard, preflight checks, `return_snapshot`/`return_screenshot`, and popup-aware `settle_ms` |
 | `desktop_type` | L1 | Type text into an `@snapshot:eN` element with 600ms live readback verification (`verify_readback`, skipped on password fields) and optional 1-turn observation |
 | `desktop_press` | L1 | Send keyboard shortcuts (`Enter`, `Ctrl+S`, `Cmd+C`) or Android system keys (`Back`, `Home`, `Recents`) |
 | `desktop_click_at` | L1 | Visual fallback click at 0–1000 normalized coordinates (`headed=true` screen-absolute or `headed=false` background window-relative) with `settle_ms` / `grid` / `crop` |
-| `desktop_scroll_at` | L1 | Scroll at 0–1000 normalized coordinates inside a window or display |
-| `desktop_drag` | L1 | Drag/swipe between `@snapshot:eN` refs or 0–1000 coordinates with custom `duration_ms` |
+| `desktop_scroll_at` | L1 | Scroll at 0–1000 normalized coordinates inside a window or display (Android supports `mode="held_drag"` + `hold_end_ms` for zero-inertia scroll) |
+| `desktop_drag` | L1 | Drag/swipe between `@snapshot:eN` refs or 0–1000 coordinates with custom `duration_ms` (Android supports `mode="held_drag"` + `hold_end_ms`) |
 | `desktop_input_paste` | L1 | Clipboard-safe text entry (backup → paste → optional submit → restore) for CJK/IME & custom fields |
 | `desktop_wait_for` | L0 | Poll Accessibility tree with backoff until `until_text`, `until_gone`, or `until_frame_changed` |
 | `desktop_batch` | L1 | Execute up to 12 deterministic steps (`open_app`, `focus_window`, `click`/`double_click`/`right_click`/`triple_click`/`hover`/`focus`, `click_text`, `click_at`, `drag`, `swipe`, `type`, `set_value`/`clear`/`select`/`check`/`uncheck`/`toggle`/`expand`/`collapse`/`scroll_to`, `input_paste`, `press`, `scroll_at`, `wait`, `expect_text`, `expect_gone`, `extract`, `repeat_until`) with `if_text` guards, stall/loop protection, and `dry_run` |

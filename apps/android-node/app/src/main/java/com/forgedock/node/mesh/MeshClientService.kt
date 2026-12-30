@@ -27,6 +27,7 @@ import com.forgedock.node.R
 import com.forgedock.node.NodeConfig
 import com.forgedock.node.a11y.ForgeDockAccessibilityService
 import com.forgedock.node.exec.AndroidToolExecutor
+import com.forgedock.node.exec.SecretRedactor
 import com.forgedock.node.shizuku.ShizukuManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -201,7 +202,8 @@ class MeshClientService : Service() {
 
         fun appendLog(msg: String) {
             val ts = logTimeFmt.get()?.format(Date()) ?: "--:--:--"
-            val entry = "[$ts] $msg"
+            val safeMsg = SecretRedactor.redact(msg)
+            val entry = "[$ts] $safeMsg"
             synchronized(logLock) {
                 logRing.addFirst(entry)
                 while (logRing.size > 120) {
@@ -612,9 +614,10 @@ class MeshClientService : Service() {
                     resp.put("content", out)
                     appendLog("<- $tool OK (${System.currentTimeMillis() - t0}ms)")
                 } catch (e: Throwable) {
+                    val safeErr = SecretRedactor.redact(e.message ?: e.javaClass.simpleName)
                     resp.put("ok", false)
-                    resp.put("content", e.message ?: e.javaClass.simpleName)
-                    appendLog("<- $tool ERR: ${e.message}")
+                    resp.put("content", safeErr)
+                    appendLog("<- $tool ERR: $safeErr")
                 }
                 val ok = runCatching { ws.send(resp.toString()) }.getOrDefault(false)
                 if (!ok) {

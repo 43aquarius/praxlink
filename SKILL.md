@@ -107,7 +107,7 @@ Runs both the Hub control plane (`/mcp`, `/ui`, `/health`) and an embedded local
 
 ### Topology C — Android Dual-Engine Node (QR Pairing or Manual)
 1. Install `praxlink.apk` (`adb install -r praxlink.apk` or sideload on device).
-2. *(Recommended)* Start **Shizuku** via Android Wireless Debugging and tap **Authorize Shizuku** in PraxLink for stealth UID 2000 input and background `VirtualDisplay` (`screen=1`).
+2. *(Recommended)* Start **Shizuku** via Android Wireless Debugging and tap **Authorize Shizuku** in PraxLink for stealth UID 2000 `InputManagerGlobal` input, privileged `UiAutomation` UI trees (no System Accessibility needed), zero-inertia `mode="held_drag"` scrolling, `seq`/`stale_ref` guards, and background `VirtualDisplay` (`screen=1`).
 3. **Fastest — QR Code Pairing**: Open Hub Web Console (`/ui`) → **Pair Android Node** to generate a single-use SVG QR code / `praxlink://pair?...` deep link (via `/api/pairing/create`), then scan it in PraxLink Android (built-in Camera2 scanner) to auto-fill Hub URL, Node ID, and `--node-token` (optionally marking the node trusted).
 4. **Manual fallback**: Enter Hub WebSocket URL (`wss://<HUB_HOST>/ws/node`), Node ID, and `--node-token`, select **Auto** mode, and tap **Connect to Hub**.
 

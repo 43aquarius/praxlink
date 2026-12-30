@@ -1,5 +1,6 @@
 package com.forgedock.node.exec
 
+import com.forgedock.node.a11y.AccessibilityTreeEngine
 import com.forgedock.node.a11y.ForgeDockAccessibilityService
 import org.json.JSONObject
 
@@ -101,8 +102,19 @@ object SensitiveScreenGuard {
     ) {
         if (svc == null || isLockscreen) return
         if (isStrictEscape(target.selfText, target.selfDesc)) return
-
         val page = svc.inspectPageSensitivity(screenW, screenH, PAGE_REGEX, displayId)
+        checkPageOrThrow(page, args, target, isLockscreen, displayId)
+    }
+
+    fun checkPageOrThrow(
+        page: AccessibilityTreeEngine.PageSensitivity?,
+        args: JSONObject,
+        target: TargetContext,
+        isLockscreen: Boolean = false,
+        displayId: Int = 0
+    ) {
+        if (page == null || isLockscreen) return
+        if (isStrictEscape(target.selfText, target.selfDesc)) return
 
         var tier: String? = null
         var matchedRule: String? = null
