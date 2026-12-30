@@ -160,7 +160,7 @@
 加上 `--auto-split-tokens`（或分别指定 `--mcp-token` 与 `--node-token`）即可启用三角色 Token 隔离。
 
 ```text
-PraxLink v0.1.32 (Local Mode · Embedded Desktop GUI)
+PraxLink v0.1.33 (Local Mode · Embedded Desktop GUI)
   PID       : 18420
   Binary    : /path/to/praxlink
   Workspace : /path/to/your/project
