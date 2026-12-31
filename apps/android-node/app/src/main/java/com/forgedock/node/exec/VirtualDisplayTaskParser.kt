@@ -2,7 +2,9 @@ package com.forgedock.node.exec
 
 /**
  * Pure-Kotlin parser and command builder for cleaning up Activity tasks hosted
- * on a secondary Android VirtualDisplay before releasing the display surface.
+ * on a secondary Android VirtualDisplay before releasing the display surface,
+ * and for blocking secondary-display launches that would steal a foreground app
+ * currently visible on physical Display 0.
  *
  * Zero Android SDK dependency so it runs directly inside PureUnitTestRunner on JVM.
  * Enforces fail-closed display isolation: targetDisplayId <= 0 (physical display 0)
@@ -24,7 +26,14 @@ data class VirtualDisplayReleaseResult(
     val restoredAudioPackages: Int,
 )
 
+data class Display0LaunchConflict(
+    val targetPackage: String,
+    val primaryVisiblePackages: Set<String>,
+)
+
 object VirtualDisplayTaskParser {
+    const val DISPLAY0_CONFLICT_PREFIX = "VIRTUAL_DISPLAY_CONFLICT: "
+
     private val ROOT_TASK_RE = Regex("""^(?:RootTask|Stack)\s+id=(\d+)\b.*\bdisplayId=(\d+)\b""")
     private val TASK_COMP_RE = Regex("""\btaskId=\d+:\s+([a-zA-Z0-9._]+)/\S+""")
     private val TOP_ACT_RE = Regex("""\btopActivity=ComponentInfo\{([a-zA-Z0-9._]+)/[^}]+\}""")
@@ -35,17 +44,20 @@ object VirtualDisplayTaskParser {
      * Parses `am stack list` / `cmd activity stack list` output and returns all
      * root tasks currently residing on [targetDisplayId].
      *
-     * Fail-closed: returns emptyList() when [targetDisplayId] <= 0.
+     * Fail-closed: returns emptyList() when [targetDisplayId] <= 0, and ignores
+     * non-positive rootTaskIds (<= 0) so legacy `Stack id=0` is never targeted for removal.
      */
     fun parseTasksOnDisplay(stackListOutput: String, targetDisplayId: Int): List<VirtualDisplayTask> {
         if (targetDisplayId <= 0 || stackListOutput.isBlank()) return emptyList()
-        return parseAllRootTasks(stackListOutput).filter { it.displayId == targetDisplayId }
+        return parseAllRootTasks(stackListOutput).filter {
+            it.displayId == targetDisplayId && it.rootTaskId > 0
+        }
     }
 
     /**
      * Returns package names that currently have a visible (`visible=true`) task line on
-     * [displayId] (default Display 0, the physical screen). Used to guard fallback
-     * force-stop against touching an app the user is actively viewing on the primary display.
+     * [displayId] (default Display 0, the physical screen). Used both to guard fallback
+     * force-stop and to block virtual-display launches from stealing an actively viewed app.
      */
     fun parseVisiblePackagesOnDisplay(stackListOutput: String, displayId: Int = 0): Set<String> {
         if (displayId < 0 || stackListOutput.isBlank()) return emptySet()
@@ -56,6 +68,36 @@ object VirtualDisplayTaskParser {
             }
         }
         return out
+    }
+
+    /**
+     * Detects whether launching [targetPackage] on a secondary/virtual display would steal
+     * a task currently visible on physical Display 0.
+     *
+     * Returns null when Display 0 is inactive/locked ([primaryDisplayActive] == false),
+     * when [targetPackage] is blank/invalid, or when [targetPackage] is not visible on Display 0.
+     */
+    fun detectDisplay0LaunchConflict(
+        stackListOutput: String,
+        targetPackage: String,
+        primaryDisplayActive: Boolean = true,
+    ): Display0LaunchConflict? {
+        if (!primaryDisplayActive || stackListOutput.isBlank()) return null
+        val pkg = targetPackage.trim()
+        if (!isSafePackageName(pkg)) return null
+        val primaryVisible = parseVisiblePackagesOnDisplay(stackListOutput, displayId = 0)
+        if (pkg !in primaryVisible) return null
+        return Display0LaunchConflict(
+            targetPackage = pkg,
+            primaryVisiblePackages = primaryVisible,
+        )
+    }
+
+    fun formatDisplay0ConflictMessage(conflict: Display0LaunchConflict): String {
+        val visibleList = conflict.primaryVisiblePackages.joinToString(", ")
+        return "${DISPLAY0_CONFLICT_PREFIX}Refused to launch '${conflict.targetPackage}' on virtual display " +
+            "because it is currently visible in the foreground on Display 0 " +
+            "(visible=[$visibleList]). Wait until the user switches away or target Display 0 explicitly."
     }
 
     /**
@@ -103,7 +145,7 @@ object VirtualDisplayTaskParser {
         var currentVisiblePackages = LinkedHashSet<String>()
 
         fun flush() {
-            if (currentRootId > 0 && currentDisplayId >= 0) {
+            if (currentRootId >= 0 && currentDisplayId >= 0) {
                 results.add(
                     VirtualDisplayTask(
                         rootTaskId = currentRootId,
@@ -129,7 +171,7 @@ object VirtualDisplayTaskParser {
                 currentDisplayId = header.groupValues[2].toIntOrNull() ?: -1
                 continue
             }
-            if (currentRootId <= 0) continue
+            if (currentRootId < 0) continue
 
             val linePackages = ArrayList<String>(2)
             TOP_ACT_RE.find(trimmed)?.groupValues?.get(1)?.let { pkg ->

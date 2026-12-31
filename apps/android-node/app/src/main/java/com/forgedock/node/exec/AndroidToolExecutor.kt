@@ -10,6 +10,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.PixelFormat
@@ -2837,16 +2838,69 @@ class AndroidToolExecutor(private val context: Context) {
         return partialMatch ?: labelOrPkg
     }
 
+    private fun isPrimaryDisplayActive(): Boolean {
+        val pm = context.getSystemService(Context.POWER_SERVICE) as PowerManager
+        val km = context.getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager
+        return pm.isInteractive && !km.isKeyguardLocked
+    }
+
+    private fun resolveUriPackage(uriString: String): String? {
+        val intent = runCatching { Intent(Intent.ACTION_VIEW, Uri.parse(uriString)) }.getOrNull()
+            ?: return null
+        val pm = context.packageManager
+        val info = runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.resolveActivity(
+                    intent,
+                    PackageManager.ResolveInfoFlags.of(PackageManager.MATCH_DEFAULT_ONLY.toLong())
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                pm.resolveActivity(intent, PackageManager.MATCH_DEFAULT_ONLY)
+            }
+        }.getOrNull()
+        val pkg = info?.activityInfo?.packageName?.trim().orEmpty()
+        if (pkg.isEmpty() || pkg == "android" || !VirtualDisplayTaskParser.isSafePackageName(pkg)) {
+            return null
+        }
+        return pkg
+    }
+
     private fun execOpen(args: JSONObject): String {
         val rawTarget = args.optString("target", "").trim()
         if (rawTarget.isEmpty()) throw IllegalArgumentException("Missing 'target'")
-        val displayId = resolveDisplayId(args)
-        ensureScreenReady(displayId, allowUnlock = true)
-
         val isUri = rawTarget.contains("://")
         val resolved = if (isUri) rawTarget else resolvePackageByLabel(rawTarget)
 
+        val wantsSecondaryDisplay = args.optBoolean("virtual_display", false) ||
+            args.optInt("screen", 0) > 0
         val szEngine = shizuku()
+        if (wantsSecondaryDisplay) {
+            if (szEngine == null) {
+                throw IllegalStateException("Launching '$resolved' on virtual display requires Shizuku engine")
+            }
+            val conflictPkg = if (isUri) resolveUriPackage(resolved) else resolved
+            if (!conflictPkg.isNullOrEmpty() && isPrimaryDisplayActive()) {
+                val stackOut = runCatching { szEngine.execShell("am stack list", 4) }.getOrDefault("")
+                if (stackOut.startsWith("EXIT_CODE:0")) {
+                    VirtualDisplayTaskParser.detectDisplay0LaunchConflict(
+                        stackListOutput = stackOut,
+                        targetPackage = conflictPkg,
+                        primaryDisplayActive = true,
+                    )?.let { conflict ->
+                        val msg = VirtualDisplayTaskParser.formatDisplay0ConflictMessage(conflict)
+                        MeshClientService.appendLog(
+                            "Blocked virtual-display launch of '${conflict.targetPackage}': active on Display 0"
+                        )
+                        throw IllegalStateException(msg)
+                    }
+                }
+            }
+        }
+
+        val displayId = resolveDisplayId(args)
+        ensureScreenReady(displayId, allowUnlock = true)
+
         if (szEngine != null) {
             val muteRequested = displayId > 0 && !isUri && args.optBoolean("mute_audio", true)
             val muted = if (muteRequested) muteVirtualPackage(szEngine, resolved) else false

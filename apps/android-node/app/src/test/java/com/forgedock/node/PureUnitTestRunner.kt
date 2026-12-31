@@ -402,6 +402,112 @@ private fun testVirtualDisplayTaskParser() {
         stopPkgs,
         "fallback force-stop must exclude self, Display 0 visible apps, Display 0 tasks, and unsafe names"
     )
+
+    // 5. Display 0 foreground launch conflict guard (blocks stealing active physical-screen app)
+    val activeConflict = VirtualDisplayTaskParser.detectDisplay0LaunchConflict(
+        stackListOutput = sampleStackOutput,
+        targetPackage = "com.netease.cloudmusic",
+        primaryDisplayActive = true,
+    )
+    checkTrue(activeConflict != null, "visible=true Display 0 package must trigger launch conflict")
+    checkEq("com.netease.cloudmusic", activeConflict!!.targetPackage, "conflict targetPackage matches")
+    checkEq(setOf("com.netease.cloudmusic"), activeConflict.primaryVisiblePackages, "conflict captures primary visible set")
+    val conflictMsg = VirtualDisplayTaskParser.formatDisplay0ConflictMessage(activeConflict)
+    checkTrue(
+        conflictMsg.startsWith(VirtualDisplayTaskParser.DISPLAY0_CONFLICT_PREFIX),
+        "conflict message uses stable VIRTUAL_DISPLAY_CONFLICT prefix"
+    )
+    checkTrue(
+        conflictMsg.contains("com.netease.cloudmusic"),
+        "conflict message names the conflicting package"
+    )
+
+    // 6. Display 0 background (visible=false) and virtual-display-only apps are allowed
+    checkEq(
+        null,
+        VirtualDisplayTaskParser.detectDisplay0LaunchConflict(
+            stackListOutput = sampleStackOutput,
+            targetPackage = "com.forgedock.node",
+            primaryDisplayActive = true,
+        ),
+        "visible=false Display 0 package must not trigger launch conflict"
+    )
+    checkEq(
+        null,
+        VirtualDisplayTaskParser.detectDisplay0LaunchConflict(
+            stackListOutput = sampleStackOutput,
+            targetPackage = "com.android.settings",
+            primaryDisplayActive = true,
+        ),
+        "package visible only on virtual displayId=2 must be allowed for re-focus"
+    )
+
+    // 7. Split-screen / floating window multiple visible tasks + cross-package topActivity on Display 0
+    val multiWindowStackOutput = """
+        EXIT_CODE:0
+        RootTask id=6101 bounds=[0,0][1080,1200] displayId=0 userId=0
+          taskId=6101: com.tencent.mm/com.tencent.mm.ui.LauncherUI bounds=[0,0][1080,1200] userId=0 visible=true topActivity=ComponentInfo{com.eg.android.AlipayGphone/com.alipay.mobile.quinox.LauncherActivity}
+
+        RootTask id=6102 bounds=[100,1200][980,2200] displayId=0 userId=0
+          taskId=6102: com.taobao.idlefish/com.taobao.idlefish.MainActivity bounds=[100,1200][980,2200] userId=0 visible=true topActivity=ComponentInfo{com.taobao.idlefish/com.taobao.idlefish.MainActivity}
+    """.trimIndent()
+    checkTrue(
+        VirtualDisplayTaskParser.detectDisplay0LaunchConflict(multiWindowStackOutput, "com.tencent.mm", true) != null,
+        "split-screen task component package on Display 0 must block"
+    )
+    checkTrue(
+        VirtualDisplayTaskParser.detectDisplay0LaunchConflict(multiWindowStackOutput, "com.eg.android.AlipayGphone", true) != null,
+        "cross-package topActivity visible on Display 0 must block"
+    )
+    checkTrue(
+        VirtualDisplayTaskParser.detectDisplay0LaunchConflict(multiWindowStackOutput, "com.taobao.idlefish", true) != null,
+        "floating-window visible package on Display 0 must block"
+    )
+
+    // 8. Inactive/locked primary display skips conflict guard for unattended automation
+    checkEq(
+        null,
+        VirtualDisplayTaskParser.detectDisplay0LaunchConflict(
+            stackListOutput = sampleStackOutput,
+            targetPackage = "com.netease.cloudmusic",
+            primaryDisplayActive = false,
+        ),
+        "screen-off or locked Display 0 must not block virtual-display launch"
+    )
+
+    // 9. Legacy Stack id=0 on Display 0 + unsafe/blank package handling
+    val legacyStackZeroOutput = """
+        EXIT_CODE:0
+        Stack id=0 bounds=[0,0][1080,2400] displayId=0 userId=0
+          taskId=10: com.miui.home/com.miui.home.launcher.Launcher bounds=[0,0][1080,2400] userId=0 visible=true topActivity=ComponentInfo{com.miui.home/com.miui.home.launcher.Launcher}
+
+        Stack id=0 bounds=[0,0][720,1600] displayId=2 userId=0
+          taskId=11: com.example.zero/com.example.zero.MainActivity bounds=[0,0][720,1600] userId=0 visible=true
+    """.trimIndent()
+    checkEq(
+        setOf("com.miui.home"),
+        VirtualDisplayTaskParser.parseVisiblePackagesOnDisplay(legacyStackZeroOutput, 0),
+        "legacy Stack id=0 on Display 0 must still be parsed for visible packages"
+    )
+    checkTrue(
+        VirtualDisplayTaskParser.detectDisplay0LaunchConflict(legacyStackZeroOutput, "com.miui.home", true) != null,
+        "legacy Stack id=0 visible package on Display 0 must trigger conflict"
+    )
+    checkEq(
+        0,
+        VirtualDisplayTaskParser.parseTasksOnDisplay(legacyStackZeroOutput, 2).size,
+        "parseTasksOnDisplay must still ignore non-positive rootTaskId (Stack id=0)"
+    )
+    checkEq(
+        null,
+        VirtualDisplayTaskParser.detectDisplay0LaunchConflict(sampleStackOutput, "", true),
+        "blank package name returns null conflict"
+    )
+    checkEq(
+        null,
+        VirtualDisplayTaskParser.detectDisplay0LaunchConflict(sampleStackOutput, "bad;rm -rf /", true),
+        "unsafe package name returns null conflict"
+    )
 }
 
 fun main() {
