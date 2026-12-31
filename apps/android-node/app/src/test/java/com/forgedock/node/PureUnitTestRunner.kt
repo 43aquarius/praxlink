@@ -5,6 +5,8 @@ import com.forgedock.node.exec.NotificationRingBuffer
 import com.forgedock.node.exec.SecretRedactor
 import com.forgedock.node.exec.SettleConfirmPolicy
 import com.forgedock.node.exec.SnapshotGenerationGuard
+import com.forgedock.node.exec.VirtualDisplayTask
+import com.forgedock.node.exec.VirtualDisplayTaskParser
 import com.forgedock.node.local.MjpegStreamSpec
 import kotlin.math.abs
 
@@ -331,6 +333,77 @@ private fun testMjpegStreamSpec() {
     checkTrue(MjpegStreamSpec.isThermalThrottled(4), "CRITICAL must throttle stream")
 }
 
+private fun testVirtualDisplayTaskParser() {
+    val sampleStackOutput = """
+        EXIT_CODE:0
+        RootTask id=5164 bounds=[0,0][1080,2400] displayId=0 userId=0
+         configuration={1.0 460mcc2mnc [zh_CN] winConfig={ mBounds=Rect(0, 0 - 1080, 2400) }}
+          taskId=5164: com.netease.cloudmusic/com.netease.cloudmusic.activity.IconChangeAliasId274 bounds=[0,0][1080,2400] userId=0 visible=true topActivity=ComponentInfo{com.netease.cloudmusic/com.netease.cloudmusic.activity.PlayerActivity}
+
+        RootTask id=5109 bounds=[0,0][1080,2400] displayId=0 userId=0
+         configuration={1.0 460mcc2mnc [zh_CN]}
+          taskId=5109: com.forgedock.node/com.forgedock.node.MainActivity bounds=[0,0][1080,2400] userId=0 visible=false topActivity=ComponentInfo{com.forgedock.node/com.forgedock.node.MainActivity}
+
+        RootTask id=5201 bounds=[0,0][720,1600] displayId=2 userId=0
+         configuration={1.0 460mcc2mnc [zh_CN] winConfig={ mBounds=Rect(0, 0 - 720, 1600) }}
+          taskId=5201: com.android.settings/com.android.settings.MiuiSettings bounds=[0,0][720,1600] userId=0 visible=true topActivity=ComponentInfo{com.android.settings/com.android.settings.SubSettings}
+
+        Stack id=5202 bounds=[0,0][720,1600] displayId=2 userId=0
+          taskId=5202: com.taobao.idlefish/com.taobao.idlefish.MainActivity bounds=[0,0][720,1600] userId=0 visible=false topActivity=ComponentInfo{com.android.chrome/org.chromium.chrome.browser.ChromeTabbedActivity}
+
+        RootTask id=5203 bounds=[0,0][720,1600] displayId=2 userId=0
+          taskId=5204: unknown bounds=[0,0][720,1600] userId=0 visible=false
+
+        RootTask id=5300 bounds=[0,0][720,1600] displayId=3 userId=0
+          taskId=5300: com.xiaomi.vipaccount/com.xiaomi.vipaccount.ui.home.page.HomeFrameActivity bounds=[0,0][720,1600] userId=0 visible=true
+    """.trimIndent()
+
+    // 1. Fail-closed: Display 0 (physical) and negative IDs must never return removable tasks
+    checkEq(0, VirtualDisplayTaskParser.parseTasksOnDisplay(sampleStackOutput, 0).size, "displayId=0 must fail closed")
+    checkEq(0, VirtualDisplayTaskParser.parseTasksOnDisplay(sampleStackOutput, -1).size, "negative displayId must fail closed")
+
+    // 2. Exact display isolation (displayId=2 only, supports both RootTask and legacy Stack headers)
+    val vd2Tasks = VirtualDisplayTaskParser.parseTasksOnDisplay(sampleStackOutput, 2)
+    checkEq(3, vd2Tasks.size, "must parse all 3 root tasks on displayId=2")
+    checkEq(listOf(5201, 5202, 5203), vd2Tasks.map { it.rootTaskId }, "rootTaskIds in order")
+    checkEq(listOf("com.android.settings"), vd2Tasks[0].packages, "settings package extracted")
+    checkEq(setOf("com.android.settings"), vd2Tasks[0].visiblePackages, "settings visible tracked")
+    checkEq(
+        listOf("com.android.chrome", "com.taobao.idlefish"),
+        vd2Tasks[1].packages,
+        "both topActivity and task component packages extracted"
+    )
+    checkTrue(vd2Tasks[1].visiblePackages.isEmpty(), "visible=false task not marked visible")
+    checkTrue(vd2Tasks[2].packages.isEmpty(), "unknown package ignored safely")
+
+    // 3. Build single deduplicated shell remove command (filtering <= 0)
+    val cmd = VirtualDisplayTaskParser.buildRemoveCommand(listOf(5201, 0, -3, 5202, 5201, 5203))
+    checkEq(
+        "am stack remove 5201 </dev/null >/dev/null 2>&1; am stack remove 5202 </dev/null >/dev/null 2>&1; am stack remove 5203 </dev/null >/dev/null 2>&1",
+        cmd,
+        "remove command must deduplicate and filter invalid task IDs"
+    )
+    checkEq(null, VirtualDisplayTaskParser.buildRemoveCommand(listOf(0, -1)), "no valid IDs returns null command")
+
+    // 4. Primary display visible packages & fallback force-stop guard
+    val primaryVisible = VirtualDisplayTaskParser.parseVisiblePackagesOnDisplay(sampleStackOutput, 0)
+    checkEq(setOf("com.netease.cloudmusic"), primaryVisible, "only visible=true Display 0 app is foreground")
+
+    val leftovers = listOf(
+        VirtualDisplayTask(5201, 2, listOf("com.android.settings", "com.forgedock.node", "com.netease.cloudmusic", "bad;rm -rf /")),
+        VirtualDisplayTask(5164, 0, listOf("com.should.not.touch")),
+    )
+    val stopPkgs = VirtualDisplayTaskParser.selectFallbackStopPackages(
+        remainingTasks = leftovers,
+        excludedPackages = primaryVisible + "com.forgedock.node",
+    )
+    checkEq(
+        listOf("com.android.settings"),
+        stopPkgs,
+        "fallback force-stop must exclude self, Display 0 visible apps, Display 0 tasks, and unsafe names"
+    )
+}
+
 fun main() {
     testHeldDragPlanner()
     testSnapshotGenerationGuard()
@@ -338,5 +411,6 @@ fun main() {
     testSecretRedactor()
     testNotificationRingBuffer()
     testMjpegStreamSpec()
-    println("ALL PURE KOTLIN UNIT TESTS PASSED (6/6 suites)")
+    testVirtualDisplayTaskParser()
+    println("ALL PURE KOTLIN UNIT TESTS PASSED (7/7 suites)")
 }

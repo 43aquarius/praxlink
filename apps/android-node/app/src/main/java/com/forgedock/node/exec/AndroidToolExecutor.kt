@@ -56,6 +56,7 @@ class AndroidToolExecutor(private val context: Context) {
     companion object {
         private val unlockFailedLockout = AtomicBoolean(false)
         private const val VIRTUAL_DISPLAY_FLAG_SUPPORTS_TOUCH = 1 shl 6
+        private const val VIRTUAL_DISPLAY_FLAG_DESTROY_CONTENT_ON_REMOVAL = 1 shl 8
         private const val VIRTUAL_DISPLAY_FLAG_TRUSTED = 1 shl 10
         private const val ENGINE_SHIZUKU_UIAUTO = "shizuku_uiautomation"
         private const val ENGINE_ACCESSIBILITY = "accessibility"
@@ -430,6 +431,8 @@ class AndroidToolExecutor(private val context: Context) {
         val baseFlags = DisplayManager.VIRTUAL_DISPLAY_FLAG_PUBLIC or
             DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY
         val candidateFlags = intArrayOf(
+            baseFlags or VIRTUAL_DISPLAY_FLAG_SUPPORTS_TOUCH or VIRTUAL_DISPLAY_FLAG_TRUSTED or VIRTUAL_DISPLAY_FLAG_DESTROY_CONTENT_ON_REMOVAL,
+            baseFlags or VIRTUAL_DISPLAY_FLAG_SUPPORTS_TOUCH or VIRTUAL_DISPLAY_FLAG_DESTROY_CONTENT_ON_REMOVAL,
             baseFlags or VIRTUAL_DISPLAY_FLAG_SUPPORTS_TOUCH or VIRTUAL_DISPLAY_FLAG_TRUSTED,
             baseFlags or VIRTUAL_DISPLAY_FLAG_SUPPORTS_TOUCH,
             baseFlags
@@ -545,9 +548,61 @@ class AndroidToolExecutor(private val context: Context) {
     }
 
     @Synchronized
-    fun releaseVirtualDisplay(): Boolean {
+    fun releaseVirtualDisplay(): VirtualDisplayReleaseResult {
         val had = virtualDisplay != null
-        restoreMutedVirtualPackages()
+        val targetDisplayId = virtualDisplayId
+        var removedTasks = 0
+        var remainingTasks = 0
+        val fallbackStopped = ArrayList<String>()
+
+        // Layer 2: Drain all RootTasks on the virtual display BEFORE releasing the surface
+        // so Android WindowManager never reparents background Activities onto Display 0.
+        if (had && targetDisplayId > 0) {
+            shizuku()?.let { sz ->
+                val initialOut = runCatching { sz.execShell("am stack list", 4) }.getOrDefault("")
+                if (initialOut.startsWith("EXIT_CODE:0")) {
+                    val tasks = VirtualDisplayTaskParser.parseTasksOnDisplay(initialOut, targetDisplayId)
+                    val removeCmd = VirtualDisplayTaskParser.buildRemoveCommand(tasks.map { it.rootTaskId })
+                    if (removeCmd != null) {
+                        val removeOut = runCatching { sz.execShell(removeCmd, 5) }.getOrDefault("")
+                        runCatching { Thread.sleep(120) }
+
+                        val verifyOut = runCatching { sz.execShell("am stack list", 4) }.getOrDefault("")
+                        if (verifyOut.startsWith("EXIT_CODE:0")) {
+                            val leftovers = VirtualDisplayTaskParser.parseTasksOnDisplay(verifyOut, targetDisplayId)
+                            removedTasks = (tasks.size - leftovers.size).coerceAtLeast(0)
+                            if (leftovers.isNotEmpty()) {
+                                val primaryVisible = VirtualDisplayTaskParser.parseVisiblePackagesOnDisplay(verifyOut, 0)
+                                val excluded = primaryVisible + context.packageName
+                                val stopTargets = VirtualDisplayTaskParser.selectFallbackStopPackages(leftovers, excluded)
+                                for (pkg in stopTargets) {
+                                    val stopOut = runCatching {
+                                        sz.execShell("am force-stop $pkg </dev/null >/dev/null 2>&1", 4)
+                                    }.getOrDefault("")
+                                    if (stopOut.startsWith("EXIT_CODE:0")) {
+                                        fallbackStopped.add(pkg)
+                                    }
+                                }
+                                if (fallbackStopped.isNotEmpty()) {
+                                    runCatching { Thread.sleep(80) }
+                                    val finalOut = runCatching { sz.execShell("am stack list", 4) }.getOrDefault("")
+                                    remainingTasks = if (finalOut.startsWith("EXIT_CODE:0")) {
+                                        VirtualDisplayTaskParser.parseTasksOnDisplay(finalOut, targetDisplayId).size
+                                    } else {
+                                        leftovers.size
+                                    }
+                                } else {
+                                    remainingTasks = leftovers.size
+                                }
+                            }
+                        } else if (removeOut.startsWith("EXIT_CODE:0")) {
+                            removedTasks = tasks.size
+                        }
+                    }
+                }
+            }
+        }
+
         runCatching { virtualDisplay?.release() }
         runCatching { virtualReader?.close() }
         virtualDisplay = null
@@ -557,8 +612,22 @@ class AndroidToolExecutor(private val context: Context) {
         virtualDisplayHeight = 0
         virtualDisplayFlagsUsed = 0
         lastVirtualJpeg = null
-        if (had) MeshClientService.appendLog("Released VirtualDisplay")
-        return had
+
+        // Restore PLAY_AUDIO after the display is released so background apps cannot leak audio.
+        val restoredAudio = restoreMutedVirtualPackages()
+        if (had) {
+            MeshClientService.appendLog(
+                "Released VirtualDisplay #$targetDisplayId (removedTasks=$removedTasks, remainingTasks=$remainingTasks, fallbackStopped=${fallbackStopped.size})"
+            )
+        }
+        return VirtualDisplayReleaseResult(
+            released = had,
+            displayId = targetDisplayId,
+            removedTasks = removedTasks,
+            remainingTasks = remainingTasks,
+            fallbackStopped = fallbackStopped,
+            restoredAudioPackages = restoredAudio,
+        )
     }
 
     private fun resolveDisplayId(args: JSONObject): Int {
@@ -2127,8 +2196,17 @@ class AndroidToolExecutor(private val context: Context) {
         val lower = combo.lowercase()
 
         if (lower == "close_virtual_display") {
-            val released = releaseVirtualDisplay()
-            return JSONObject().put("ok", true).put("action", "close_virtual_display").put("released", released).toString()
+            val res = releaseVirtualDisplay()
+            return JSONObject()
+                .put("ok", true)
+                .put("action", "close_virtual_display")
+                .put("released", res.released)
+                .put("display_id", res.displayId)
+                .put("removed_tasks", res.removedTasks)
+                .put("remaining_tasks", res.remainingTasks)
+                .put("fallback_stopped", JSONArray().apply { res.fallbackStopped.forEach { put(it) } })
+                .put("restored_audio_packages", res.restoredAudioPackages)
+                .toString()
         }
         if (lower == "unmute_virtual_apps") {
             val restored = restoreMutedVirtualPackages()
