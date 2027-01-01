@@ -963,7 +963,8 @@ mod tests {
 
         let pending_left = {
             let map = bridge.inner.profiles.read().await;
-            map.get(&pid2).unwrap().pending.lock().await.len()
+            let len = map.get(&pid2).unwrap().pending.lock().await.len();
+            len
         };
         assert_eq!(pending_left, 0, "timed-out request must be cleaned up");
 
