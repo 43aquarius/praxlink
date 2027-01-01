@@ -26,7 +26,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - name: Run Rust unit tests
         run: |
-          cargo test -p fd-core -p fd-tools-desktop -p fd-hub -p fd-runner -p praxlink-cli
+          cargo test -p fd-core -p fd-tools-browser -p fd-tools-desktop -p fd-hub -p fd-runner -p praxlink-cli
           cargo check -p praxlink-cli
       - name: Build release CLI & enforce Linux size budget
         env:
@@ -46,7 +46,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - name: Run Windows Rust unit tests & compile check
         run: |
-          cargo test -p fd-core -p fd-tools-desktop -p fd-runner
+          cargo test -p fd-core -p fd-tools-browser -p fd-tools-desktop -p fd-runner
 
   android-build:
     runs-on: ubuntu-latest

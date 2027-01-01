@@ -174,20 +174,6 @@ pub fn core_tool_schemas() -> Vec<Value> {
             }
         }),
         json!({
-            "name": "browser_navigate_snapshot",
-            "description": "Navigate an attached Chrome/Edge tab via CDP and return a compact interactive DOM snapshot.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "url": { "type": "string" },
-                    "debug_port": { "type": "integer", "default": 9222 },
-                    "auto_launch": { "type": "boolean", "default": false, "description": "Automatically launch local Edge/Chrome with remote debugging if port is not listening" },
-                    "profile_dir": { "type": "string", "description": "Optional browser user-data-dir inside workspace (default: .praxlink-browser-profile)" }
-                },
-                "required": ["url"]
-            }
-        }),
-        json!({
             "name": "ops_sys_info",
             "description": "Collect host CPU, memory, disk usage, load average, uptime, and top processes.",
             "inputSchema": {

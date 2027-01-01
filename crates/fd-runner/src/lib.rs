@@ -715,6 +715,9 @@ async fn execute_local_tool(
     if fd_tools_desktop::is_desktop_tool(tool) {
         return fd_tools_desktop::exec_desktop_tool(tool, args).await;
     }
+    if fd_tools_browser::is_browser_tool(tool) {
+        return fd_tools_browser::exec_browser_tool(root, tool, args).await;
+    }
 
     match tool {
         "fs_read" => fd_tools_dev::exec_fs_read(root, args).await,

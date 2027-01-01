@@ -286,7 +286,9 @@ impl PolicyEngine {
             | "desktop_screenshot"
             | "desktop_wait_for"
             | "desktop_list_windows"
-            | "desktop_list_apps" => RiskLevel::L0,
+            | "desktop_list_apps"
+            | "browser_snapshot"
+            | "browser_screenshot" => RiskLevel::L0,
             "pc_clipboard" => {
                 match args.get("action").and_then(|v| v.as_str()).unwrap_or("read") {
                     "read" => RiskLevel::L0,
@@ -312,10 +314,29 @@ impl PolicyEngine {
                     _ => RiskLevel::L1,
                 }
             }
+            "browser_tabs" => {
+                match args.get("action").and_then(|v| v.as_str()).unwrap_or("list") {
+                    "list" => RiskLevel::L0,
+                    _ => RiskLevel::L1,
+                }
+            }
+            "browser_profiles" => {
+                match args.get("action").and_then(|v| v.as_str()).unwrap_or("list") {
+                    "list" => RiskLevel::L0,
+                    "prune_cache" => RiskLevel::L1,
+                    _ => RiskLevel::L2,
+                }
+            }
             "fs_write"
             | "fs_patch"
             | "job_kill"
+            | "browser_launch"
             | "browser_navigate_snapshot"
+            | "browser_click"
+            | "browser_type"
+            | "browser_press"
+            | "browser_scroll"
+            | "browser_eval"
             | "pc_open"
             | "pc_notify"
             | "desktop_click"
@@ -361,10 +382,14 @@ impl PolicyEngine {
                 "desktop_snapshot", "desktop_find", "desktop_screenshot", "desktop_wait_for",
                 "desktop_list_windows", "desktop_list_apps",
                 "desktop_control (get)", "desktop_window (list_displays/list_surfaces/vdd_status)",
-                "desktop_notifications (list)"
+                "desktop_notifications (list)",
+                "browser_snapshot", "browser_screenshot", "browser_tabs (list)", "browser_profiles (list)"
             ],
             "l1_audited": [
-                "fs_write", "fs_patch", "job_kill", "browser_navigate_snapshot",
+                "fs_write", "fs_patch", "job_kill",
+                "browser_launch", "browser_navigate_snapshot", "browser_tabs (new/close/activate)",
+                "browser_profiles (prune_cache)", "browser_click", "browser_type",
+                "browser_press", "browser_scroll", "browser_eval",
                 "pc_clipboard (write)", "pc_open", "pc_notify",
                 "desktop_click", "desktop_type", "desktop_press", "desktop_focus_window",
                 "desktop_click_at", "desktop_scroll_at", "desktop_drag",
@@ -378,6 +403,7 @@ impl PolicyEngine {
                 "tools": [
                     "fs_delete", "pc_process_kill", "desktop_close_app",
                     "desktop_window (vdd_enable/vdd_disable)",
+                    "browser_profiles (delete)",
                     "mcp__agent_desktop__close_app",
                     "ops_docker_action (stop/remove)", "unknown tools"
                 ],
@@ -457,6 +483,19 @@ mod tests {
         assert_eq!(engine.evaluate("desktop_window", &json!({"action": "list_displays"})), RiskLevel::L0);
         assert_eq!(engine.evaluate("desktop_window", &json!({"action": "list_surfaces"})), RiskLevel::L0);
         assert_eq!(engine.evaluate("desktop_window", &json!({"action": "vdd_status"})), RiskLevel::L0);
+        assert_eq!(engine.evaluate("browser_snapshot", &json!({})), RiskLevel::L0);
+        assert_eq!(engine.evaluate("browser_screenshot", &json!({})), RiskLevel::L0);
+        assert_eq!(engine.evaluate("browser_tabs", &json!({"action": "list"})), RiskLevel::L0);
+        assert_eq!(engine.evaluate("browser_tabs", &json!({"action": "new"})), RiskLevel::L1);
+        assert_eq!(engine.evaluate("browser_profiles", &json!({"action": "list"})), RiskLevel::L0);
+        assert_eq!(engine.evaluate("browser_profiles", &json!({"action": "prune_cache"})), RiskLevel::L1);
+        assert_eq!(engine.evaluate("browser_profiles", &json!({"action": "delete"})), RiskLevel::L2);
+        assert_eq!(engine.evaluate("browser_launch", &json!({})), RiskLevel::L1);
+        assert_eq!(engine.evaluate("browser_click", &json!({})), RiskLevel::L1);
+        assert_eq!(engine.evaluate("browser_type", &json!({})), RiskLevel::L1);
+        assert_eq!(engine.evaluate("browser_press", &json!({})), RiskLevel::L1);
+        assert_eq!(engine.evaluate("browser_scroll", &json!({})), RiskLevel::L1);
+        assert_eq!(engine.evaluate("browser_eval", &json!({})), RiskLevel::L1);
         assert_eq!(engine.evaluate("desktop_window", &json!({"action": "minimize"})), RiskLevel::L1);
         assert_eq!(engine.evaluate("desktop_window", &json!({"action": "move_to_display"})), RiskLevel::L1);
         assert_eq!(engine.evaluate("desktop_window", &json!({"action": "vdd_enable"})), RiskLevel::L2);

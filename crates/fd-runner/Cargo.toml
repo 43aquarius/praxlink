@@ -13,6 +13,7 @@ anyhow = { workspace = true }
 base64 = { workspace = true }
 fd-core = { path = "../fd-core" }
 fd-protocol = { path = "../fd-protocol" }
+fd-tools-browser = { path = "../fd-tools-browser" }
 fd-tools-desktop = { path = "../fd-tools-desktop" }
 fd-tools-dev = { path = "../fd-tools-dev" }
 fd-tools-ops = { path = "../fd-tools-ops" }

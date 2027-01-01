@@ -1,22 +1,12 @@
-use anyhow::{anyhow, bail, Context, Result};
-use futures_util::{SinkExt, StreamExt};
-use serde::Deserialize;
-use serde_json::{json, Value};
-use std::path::{Path, PathBuf};
-use std::process::Stdio;
-use std::time::Duration;
-use tokio_tungstenite::{connect_async, tungstenite::Message};
+pub mod actions;
+pub mod cdp;
+pub mod profile;
 
-#[derive(Debug, Deserialize)]
-pub struct CdpTarget {
-    pub id: String,
-    pub title: String,
-    pub url: String,
-    #[serde(rename = "type")]
-    pub target_type: String,
-    #[serde(rename = "webSocketDebuggerUrl")]
-    pub ws_url: Option<String>,
-}
+use anyhow::{bail, Result};
+use serde_json::{json, Map, Value};
+use std::path::{Path, PathBuf};
+
+pub use cdp::{list_tabs_http as list_tabs, CdpTarget};
 
 #[derive(Debug, Clone)]
 pub struct BrowserOptions {
@@ -28,195 +18,14 @@ pub struct BrowserOptions {
 impl Default for BrowserOptions {
     fn default() -> Self {
         Self {
-            debug_port: 9222,
+            debug_port: profile::DEFAULT_DEBUG_PORT,
             auto_launch: false,
             profile_dir: None,
         }
     }
 }
 
-fn cdp_launch_hint(debug_port: u16, profile_dir: &Path) -> String {
-    #[cfg(target_os = "windows")]
-    {
-        format!(
-            "No browser is listening on CDP port {port}. Either pass `auto_launch: true`, or start an isolated Edge/Chrome debug instance:\n\
-             - Edge:   & \"C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe\" --remote-debugging-port={port} --remote-allow-origins=* --user-data-dir=\"{prof}\"\n\
-             - Chrome: & \"C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe\" --remote-debugging-port={port} --remote-allow-origins=* --user-data-dir=\"{prof}\"",
-            port = debug_port,
-            prof = profile_dir.display()
-        )
-    }
-    #[cfg(target_os = "macos")]
-    {
-        format!(
-            "No browser is listening on CDP port {port}. Either pass `auto_launch: true`, or start an isolated Chrome/Edge debug instance:\n\
-             - Chrome: \"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome\" --remote-debugging-port={port} --remote-allow-origins=* --user-data-dir=\"{prof}\"",
-            port = debug_port,
-            prof = profile_dir.display()
-        )
-    }
-    #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
-    {
-        format!(
-            "No browser is listening on CDP port {port}. Either pass `auto_launch: true`, or start an isolated Chromium/Chrome debug instance:\n\
-             - google-chrome --remote-debugging-port={port} --remote-allow-origins=* --user-data-dir=\"{prof}\"",
-            port = debug_port,
-            prof = profile_dir.display()
-        )
-    }
-}
-
-fn find_browser_binary() -> Option<PathBuf> {
-    #[cfg(target_os = "windows")]
-    let candidates: &[&str] = &[
-        r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
-        r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
-        r"C:\Program Files\Google\Chrome\Application\chrome.exe",
-        r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
-    ];
-    #[cfg(target_os = "macos")]
-    let candidates: &[&str] = &[
-        "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-        "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
-        "/Applications/Chromium.app/Contents/MacOS/Chromium",
-    ];
-    #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
-    let candidates: &[&str] = &[
-        "/usr/bin/google-chrome",
-        "/usr/bin/chromium",
-        "/usr/bin/chromium-browser",
-        "/usr/bin/microsoft-edge",
-    ];
-
-    for c in candidates {
-        let p = PathBuf::from(c);
-        if p.exists() {
-            return Some(p);
-        }
-    }
-    None
-}
-
-async fn launch_browser_for_cdp(debug_port: u16, profile_dir: &Path) -> Result<()> {
-    let bin = find_browser_binary().ok_or_else(|| {
-        anyhow!(
-            "auto_launch failed: could not locate Chrome or Edge binary. {}",
-            cdp_launch_hint(debug_port, profile_dir)
-        )
-    })?;
-
-    std::fs::create_dir_all(profile_dir)
-        .with_context(|| format!("Failed to create browser profile dir: {}", profile_dir.display()))?;
-
-    let mut cmd = std::process::Command::new(&bin);
-    cmd.args([
-        &format!("--remote-debugging-port={}", debug_port),
-        "--remote-allow-origins=*",
-        &format!("--user-data-dir={}", profile_dir.display()),
-        "--no-first-run",
-        "--no-default-browser-check",
-        "--new-window",
-        "about:blank",
-    ])
-    .stdin(Stdio::null())
-    .stdout(Stdio::null())
-    .stderr(Stdio::null());
-
-    cmd.spawn()
-        .with_context(|| format!("Failed to launch browser at {}", bin.display()))?;
-
-    for _ in 0..24 {
-        tokio::time::sleep(Duration::from_millis(250)).await;
-        if list_tabs(debug_port).await.is_ok() {
-            return Ok(());
-        }
-    }
-
-    bail!(
-        "Launched '{}' on port {}, but CDP endpoint did not become ready within 6s (isolated profile: {}). If an existing browser instance intercepted the launch, try a different `debug_port` (e.g. 9223).",
-        bin.display(),
-        debug_port,
-        profile_dir.display()
-    )
-}
-
-pub async fn list_tabs(debug_port: u16) -> Result<Vec<CdpTarget>> {
-    let url = format!("http://127.0.0.1:{}/json/list", debug_port);
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(3))
-        .build()?;
-    let resp = client.get(&url).send().await.map_err(|e| {
-        if e.is_connect() {
-            anyhow!("CDP_PORT_CLOSED: port {} is not listening ({})", debug_port, e)
-        } else {
-            anyhow!("CDP_HTTP_ERROR: failed querying {} ({})", url, e)
-        }
-    })?;
-
-    let status = resp.status();
-    if !status.is_success() {
-        bail!("CDP_HTTP_ERROR: {} returned HTTP {}", url, status);
-    }
-
-    let targets: Vec<CdpTarget> = resp
-        .json()
-        .await
-        .with_context(|| format!("CDP_PROTOCOL_ERROR: invalid JSON from {}", url))?;
-    Ok(targets.into_iter().filter(|t| t.target_type == "page").collect())
-}
-
-async fn cdp_call(ws_url: &str, method: &str, params: Value) -> Result<Value> {
-    let ws_res = tokio::time::timeout(Duration::from_secs(5), connect_async(ws_url)).await;
-    let (mut ws, _) = match ws_res {
-        Ok(Ok(pair)) => pair,
-        Ok(Err(e)) => {
-            let detail = e.to_string();
-            let hint = if detail.contains("403") || detail.to_lowercase().contains("forbidden") {
-                "Browser rejected WebSocket Origin (HTTP 403). Restart the debug browser with `--remote-allow-origins=*` and an isolated `--user-data-dir`."
-            } else if detail.to_lowercase().contains("refused") {
-                "WebSocket connection was refused; the tab or browser process may have closed."
-            } else {
-                "Verify the port is owned by a Chromium/Edge CDP instance started with `--remote-allow-origins=*` and an isolated `--user-data-dir`."
-            };
-            bail!(
-                "CDP_WS_HANDSHAKE_FAILED: could not open WebSocket '{}' — {} | Hint: {}",
-                ws_url,
-                detail,
-                hint
-            );
-        }
-        Err(_) => {
-            bail!(
-                "CDP_WS_HANDSHAKE_FAILED: WebSocket handshake to '{}' timed out after 5s (port may be hung or occupied by a non-CDP process).",
-                ws_url
-            );
-        }
-    };
-
-    let req = json!({ "id": 1, "method": method, "params": params });
-    ws.send(Message::Text(req.to_string().into())).await?;
-
-    let recv = tokio::time::timeout(Duration::from_secs(10), async {
-        while let Some(Ok(Message::Text(text))) = ws.next().await {
-            if let Ok(v) = serde_json::from_str::<Value>(&text) {
-                if v.get("id").and_then(|x| x.as_u64()) == Some(1) {
-                    if let Some(err) = v.get("error") {
-                        return Err(anyhow!("CDP error: {}", err));
-                    }
-                    return Ok(v.get("result").cloned().unwrap_or(Value::Null));
-                }
-            }
-        }
-        Err(anyhow!("CDP WebSocket closed before response"))
-    })
-    .await;
-
-    match recv {
-        Ok(res) => res,
-        Err(_) => bail!("CDP_TIMEOUT: '{}' timed out after 10s", method),
-    }
-}
-
+/// Backwards-compatible wrapper for direct Rust callers.
 pub async fn browser_navigate_and_snapshot(debug_port: u16, target_url: &str) -> Result<Value> {
     browser_navigate_and_snapshot_with_opts(
         BrowserOptions {
@@ -228,59 +37,376 @@ pub async fn browser_navigate_and_snapshot(debug_port: u16, target_url: &str) ->
     .await
 }
 
+/// Backwards-compatible wrapper for direct Rust callers.
 pub async fn browser_navigate_and_snapshot_with_opts(
     opts: BrowserOptions,
     target_url: &str,
 ) -> Result<Value> {
-    let profile_dir = opts.profile_dir.unwrap_or_else(|| {
-        PathBuf::from(format!(".praxlink-browser-profile-{}", opts.debug_port))
+    let ws = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let mut args = json!({
+        "url": target_url,
+        "debug_port": opts.debug_port,
+        "auto_launch": opts.auto_launch,
     });
+    if let Some(dir) = opts.profile_dir {
+        args["profile_mode"] = json!("custom");
+        args["profile_dir"] = json!(dir.display().to_string());
+    }
+    actions::exec_browser_navigate_snapshot(&ws, &args).await
+}
 
-    let tabs = match list_tabs(opts.debug_port).await {
-        Ok(t) => t,
-        Err(e) if e.to_string().starts_with("CDP_PORT_CLOSED") => {
-            if opts.auto_launch {
-                launch_browser_for_cdp(opts.debug_port, &profile_dir).await?;
-                list_tabs(opts.debug_port).await?
-            } else {
-                bail!("{}", cdp_launch_hint(opts.debug_port, &profile_dir));
-            }
-        }
-        Err(e) => return Err(e),
-    };
-
-    let ws_url = tabs
-        .first()
-        .and_then(|t| t.ws_url.as_deref())
-        .with_context(|| {
-            format!(
-                "Browser is listening on port {}, but no debuggable 'page' tab was found. Open a normal tab or pass `auto_launch: true`.",
-                opts.debug_port
-            )
-        })?;
-
-    cdp_call(ws_url, "Page.navigate", json!({ "url": target_url })).await?;
-    tokio::time::sleep(Duration::from_millis(1200)).await;
-
-    let js = r#"(() => {
-        const items = Array.from(document.querySelectorAll('a,button,input,textarea,select,[role=button]'))
-            .filter(el => el.offsetParent !== null)
-            .slice(0, 60)
-            .map((el, i) => ({
-                idx: i,
-                tag: el.tagName.toLowerCase(),
-                text: (el.innerText || el.value || el.placeholder || '').trim().slice(0, 80)
-            }));
-        return JSON.stringify({ title: document.title, url: location.href, interactive: items });
-    })()"#;
-
-    let eval_res = cdp_call(
-        ws_url,
-        "Runtime.evaluate",
-        json!({ "expression": js, "returnByValue": true }),
+pub fn is_browser_tool(name: &str) -> bool {
+    matches!(
+        name,
+        "browser_launch"
+            | "browser_profiles"
+            | "browser_tabs"
+            | "browser_navigate_snapshot"
+            | "browser_snapshot"
+            | "browser_screenshot"
+            | "browser_click"
+            | "browser_type"
+            | "browser_press"
+            | "browser_scroll"
+            | "browser_eval"
     )
-    .await?;
+}
 
-    let raw = eval_res["result"]["value"].as_str().unwrap_or("{}");
-    Ok(serde_json::from_str(raw).unwrap_or_else(|_| json!({ "raw": raw })))
+pub async fn exec_browser_tool(
+    workspace_root: &Path,
+    tool: &str,
+    args: &Value,
+) -> Result<String> {
+    let val = match tool {
+        "browser_launch" => actions::exec_browser_launch(workspace_root, args).await?,
+        "browser_profiles" => actions::exec_browser_profiles(workspace_root, args).await?,
+        "browser_tabs" => actions::exec_browser_tabs(workspace_root, args).await?,
+        "browser_navigate_snapshot" => {
+            actions::exec_browser_navigate_snapshot(workspace_root, args).await?
+        }
+        "browser_snapshot" => actions::exec_browser_snapshot(workspace_root, args).await?,
+        "browser_screenshot" => actions::exec_browser_screenshot(workspace_root, args).await?,
+        "browser_click" => actions::exec_browser_click(workspace_root, args).await?,
+        "browser_type" => actions::exec_browser_type(workspace_root, args).await?,
+        "browser_press" => actions::exec_browser_press(workspace_root, args).await?,
+        "browser_scroll" => actions::exec_browser_scroll(workspace_root, args).await?,
+        "browser_eval" => actions::exec_browser_eval(workspace_root, args).await?,
+        _ => bail!("Unknown browser tool: {}", tool),
+    };
+    Ok(val.to_string())
+}
+
+fn common_connection_props() -> Map<String, Value> {
+    let mut m = Map::new();
+    m.insert(
+        "node".into(),
+        json!({ "type": "string", "description": "Target node id (default: local)" }),
+    );
+    m.insert(
+        "profile_mode".into(),
+        json!({
+            "type": "string",
+            "enum": ["isolated", "default", "ephemeral", "custom"],
+            "default": "isolated",
+            "description": "Browser profile strategy: 'isolated' (.praxlink-browser-profile or named subdir), 'default' (attach to OS default Edge/Chrome via DevToolsActivePort with 0 extra disk space), 'ephemeral' (clean temp profile), or 'custom' (explicit profile_dir)"
+        }),
+    );
+    m.insert(
+        "profile_name".into(),
+        json!({
+            "type": "string",
+            "description": "Optional isolated profile name (default uses .praxlink-browser-profile; named uses .praxlink-browser-profiles/<name>)"
+        }),
+    );
+    m.insert(
+        "profile_dir".into(),
+        json!({
+            "type": "string",
+            "description": "Explicit browser user-data-dir (for profile_mode='custom', or workspace-relative path)"
+        }),
+    );
+    m.insert(
+        "browser".into(),
+        json!({
+            "type": "string",
+            "enum": ["auto", "edge", "chrome"],
+            "default": "auto",
+            "description": "Preferred browser binary/profile family"
+        }),
+    );
+    m.insert(
+        "debug_port".into(),
+        json!({ "type": "integer", "default": 9222, "description": "CDP remote debugging port" }),
+    );
+    m.insert(
+        "auto_launch".into(),
+        json!({ "type": "boolean", "default": false, "description": "Automatically launch an isolated/ephemeral/custom CDP browser if port is not listening" }),
+    );
+    m.insert(
+        "headless".into(),
+        json!({ "type": "boolean", "default": false, "description": "Launch in invisible '--headless=new' mode when auto-launching" }),
+    );
+    m.insert(
+        "tab_id".into(),
+        json!({ "type": "string", "description": "Optional target tab ID (or unique prefix) from browser_tabs" }),
+    );
+    m
+}
+
+fn vision_props() -> Map<String, Value> {
+    let mut m = Map::new();
+    m.insert(
+        "max_edge".into(),
+        json!({ "type": "integer", "default": 1280, "minimum": 240, "maximum": 4096 }),
+    );
+    m.insert(
+        "jpeg_quality".into(),
+        json!({ "type": "integer", "default": 72, "minimum": 20, "maximum": 95 }),
+    );
+    m.insert(
+        "crop".into(),
+        json!({
+            "type": "array",
+            "items": { "type": "integer", "minimum": 0, "maximum": 1000 },
+            "minItems": 4,
+            "maxItems": 4
+        }),
+    );
+    m.insert("grid".into(), json!({ "type": "boolean", "default": false }));
+    m.insert(
+        "include_base64".into(),
+        json!({ "type": "boolean", "default": false }),
+    );
+    m
+}
+
+fn post_action_props() -> Map<String, Value> {
+    let mut m = vision_props();
+    m.insert(
+        "post_action_wait_ms".into(),
+        json!({ "type": "integer", "default": 250, "minimum": 0, "maximum": 5000 }),
+    );
+    m.insert(
+        "return_snapshot".into(),
+        json!({ "type": "boolean", "default": false, "description": "Return a fresh DOM HUD snapshot after the action" }),
+    );
+    m.insert(
+        "return_screenshot".into(),
+        json!({ "type": "boolean", "default": false, "description": "Return a fresh offscreen compositor screenshot after the action" }),
+    );
+    m
+}
+
+fn merge_props(sets: Vec<Map<String, Value>>) -> Value {
+    let mut out = Map::new();
+    for s in sets {
+        for (k, v) in s {
+            out.insert(k, v);
+        }
+    }
+    Value::Object(out)
+}
+
+pub fn browser_tool_schemas() -> Vec<Value> {
+    vec![
+        json!({
+            "name": "browser_launch",
+            "description": "Launch or attach to a non-intrusive CDP-controlled Chrome/Edge browser instance. Supports 'isolated' (dedicated workspace profile with 32MB cache cap and anti-throttling flags), 'default' (attach directly to OS default browser via DevToolsActivePort with 0 MB extra storage), 'ephemeral', and 'custom' profiles.",
+            "inputSchema": {
+                "type": "object",
+                "properties": merge_props(vec![
+                    common_connection_props(),
+                    serde_json::from_value(json!({
+                        "url": { "type": "string", "description": "Optional initial URL when launching a new browser window" }
+                    })).unwrap()
+                ])
+            }
+        }),
+        json!({
+            "name": "browser_profiles",
+            "description": "Manage PraxLink browser profiles and disk usage: 'list' (show OS default browsers' CDP readiness and managed isolated profiles with reclaimable cache size), 'prune_cache' (safely delete Cache/Code Cache/models while preserving Cookies, Local Storage, IndexedDB, and logins), or 'delete' (L2 approval, remove an isolated/ephemeral profile).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "node": { "type": "string", "description": "Target node id (default: local)" },
+                    "action": { "type": "string", "enum": ["list", "prune_cache", "delete"], "default": "list" },
+                    "profile_name": { "type": "string", "description": "Target isolated profile name (default: .praxlink-browser-profile)" },
+                    "profile_mode": { "type": "string", "enum": ["isolated", "ephemeral"], "default": "isolated" },
+                    "debug_port": { "type": "integer", "default": 9222, "description": "Port tag when deleting an ephemeral profile" },
+                    "dry_run": { "type": "boolean", "default": false, "description": "Preview bytes to be freed without deleting (for prune_cache)" }
+                },
+                "required": ["action"]
+            }
+        }),
+        json!({
+            "name": "browser_tabs",
+            "description": "List, open, close, or activate browser tabs purely via CDP without stealing OS window focus.",
+            "inputSchema": {
+                "type": "object",
+                "properties": merge_props(vec![
+                    common_connection_props(),
+                    serde_json::from_value(json!({
+                        "action": { "type": "string", "enum": ["list", "new", "close", "activate"], "default": "list" },
+                        "url": { "type": "string", "description": "URL for action='new' (default: about:blank)" }
+                    })).unwrap()
+                ]),
+                "required": ["action"]
+            }
+        }),
+        json!({
+            "name": "browser_navigate_snapshot",
+            "description": "Navigate a CDP-attached Chrome/Edge tab to a URL and return a compact interactive HUD DOM snapshot with [ref=eN] element IDs and 0..1000 coordinates, without touching OS focus or mouse.",
+            "inputSchema": {
+                "type": "object",
+                "properties": merge_props(vec![
+                    common_connection_props(),
+                    vision_props(),
+                    serde_json::from_value(json!({
+                        "url": { "type": "string" },
+                        "wait_ms": { "type": "integer", "default": 1200, "minimum": 0, "maximum": 15000 },
+                        "max_elements": { "type": "integer", "default": 120, "minimum": 1, "maximum": 300 },
+                        "text_limit": { "type": "integer", "default": 1200, "minimum": 0, "maximum": 8000 },
+                        "return_screenshot": { "type": "boolean", "default": false }
+                    })).unwrap()
+                ]),
+                "required": ["url"]
+            }
+        }),
+        json!({
+            "name": "browser_snapshot",
+            "description": "Read a compact HUD DOM snapshot of the current tab (interactive elements tagged with stable ref='eN', normalized 0..1000 coords, viewport, and visible text excerpt) via CDP without navigating or stealing OS focus.",
+            "inputSchema": {
+                "type": "object",
+                "properties": merge_props(vec![
+                    common_connection_props(),
+                    serde_json::from_value(json!({
+                        "max_elements": { "type": "integer", "default": 120, "minimum": 1, "maximum": 300 },
+                        "text_limit": { "type": "integer", "default": 1500, "minimum": 0, "maximum": 8000 }
+                    })).unwrap()
+                ])
+            }
+        }),
+        json!({
+            "name": "browser_screenshot",
+            "description": "Capture an offscreen compositor screenshot of the target browser tab via CDP Page.captureScreenshot (works even when occluded, backgrounded, or headless) and return compressed JPEG as MCP ImageContent.",
+            "inputSchema": {
+                "type": "object",
+                "properties": merge_props(vec![
+                    common_connection_props(),
+                    vision_props(),
+                    serde_json::from_value(json!({
+                        "full_page": { "type": "boolean", "default": false, "description": "Capture beyond viewport height" }
+                    })).unwrap()
+                ])
+            }
+        }),
+        json!({
+            "name": "browser_click",
+            "description": "Non-intrusive AI mouse click via CDP Input.dispatchMouseEvent (never moves the physical OS cursor or steals OS focus). Target by ref_id ('e5' from browser_snapshot), CSS selector, or normalized 0..1000 (x, y).",
+            "inputSchema": {
+                "type": "object",
+                "properties": merge_props(vec![
+                    common_connection_props(),
+                    post_action_props(),
+                    serde_json::from_value(json!({
+                        "ref_id": { "type": "string", "description": "Element ref from browser_snapshot (e.g. 'e5')" },
+                        "selector": { "type": "string", "description": "CSS selector fallback" },
+                        "x": { "type": "number", "minimum": 0, "maximum": 1000, "description": "Normalized horizontal coordinate (0..1000)" },
+                        "y": { "type": "number", "minimum": 0, "maximum": 1000, "description": "Normalized vertical coordinate (0..1000)" },
+                        "kind": { "type": "string", "enum": ["click", "double_click", "right_click", "middle_click", "hover"], "default": "click" }
+                    })).unwrap()
+                ])
+            }
+        }),
+        json!({
+            "name": "browser_type",
+            "description": "Non-intrusive AI text input via CDP Input.insertText (supports CJK/Unicode, never touches OS clipboard or steals OS keyboard focus). Optionally clicks/focuses ref_id, selector, or (x, y) first.",
+            "inputSchema": {
+                "type": "object",
+                "properties": merge_props(vec![
+                    common_connection_props(),
+                    post_action_props(),
+                    serde_json::from_value(json!({
+                        "text": { "type": "string", "description": "Text to insert directly into the focused browser input" },
+                        "ref_id": { "type": "string", "description": "Optional element ref to click/focus before typing" },
+                        "selector": { "type": "string", "description": "Optional CSS selector to click/focus before typing" },
+                        "x": { "type": "number", "minimum": 0, "maximum": 1000 },
+                        "y": { "type": "number", "minimum": 0, "maximum": 1000 },
+                        "clear": { "type": "boolean", "default": false, "description": "Clear existing input value before inserting text" },
+                        "submit": { "type": "boolean", "default": false, "description": "Send Enter key after inserting text" }
+                    })).unwrap()
+                ]),
+                "required": ["text"]
+            }
+        }),
+        json!({
+            "name": "browser_press",
+            "description": "Non-intrusive AI keyboard press or shortcut combo via CDP Input.dispatchKeyEvent (e.g. 'Enter', 'Escape', 'Tab', 'Ctrl+A', 'PageDown') without touching OS focus.",
+            "inputSchema": {
+                "type": "object",
+                "properties": merge_props(vec![
+                    common_connection_props(),
+                    post_action_props(),
+                    serde_json::from_value(json!({
+                        "combo": { "type": "string", "description": "Key or modifier combo such as 'Enter', 'Escape', 'Ctrl+A', 'ArrowDown'" }
+                    })).unwrap()
+                ]),
+                "required": ["combo"]
+            }
+        }),
+        json!({
+            "name": "browser_scroll",
+            "description": "Non-intrusive AI mouse wheel scroll via CDP Input.dispatchMouseEvent (mouseWheel) without moving the physical OS cursor or stealing focus.",
+            "inputSchema": {
+                "type": "object",
+                "properties": merge_props(vec![
+                    common_connection_props(),
+                    post_action_props(),
+                    serde_json::from_value(json!({
+                        "direction": { "type": "string", "enum": ["up", "down", "left", "right"], "default": "down" },
+                        "amount": { "type": "number", "default": 500, "minimum": 1, "maximum": 10000, "description": "Scroll delta in CSS pixels" },
+                        "ref_id": { "type": "string", "description": "Optional element ref to scroll over" },
+                        "selector": { "type": "string", "description": "Optional CSS selector to scroll over" },
+                        "x": { "type": "number", "minimum": 0, "maximum": 1000 },
+                        "y": { "type": "number", "minimum": 0, "maximum": 1000 }
+                    })).unwrap()
+                ])
+            }
+        }),
+        json!({
+            "name": "browser_eval",
+            "description": "Evaluate a JavaScript expression inside the target browser tab via CDP Runtime.evaluate (supports Promises) and return its JSON value.",
+            "inputSchema": {
+                "type": "object",
+                "properties": merge_props(vec![
+                    common_connection_props(),
+                    serde_json::from_value(json!({
+                        "expression": { "type": "string", "description": "JavaScript expression to evaluate in the page context" }
+                    })).unwrap()
+                ]),
+                "required": ["expression"]
+            }
+        }),
+    ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn browser_tool_schemas_match_is_browser_tool_registry() {
+        let schemas = browser_tool_schemas();
+        assert_eq!(schemas.len(), 11);
+        for s in &schemas {
+            let name = s["name"].as_str().expect("tool name must be string");
+            assert!(is_browser_tool(name), "missing tool {} in is_browser_tool", name);
+            assert!(
+                s["inputSchema"]["properties"].get("node").is_some(),
+                "tool {} should support cluster node routing",
+                name
+            );
+        }
+        assert!(!is_browser_tool("desktop_click"));
+    }
 }

@@ -1048,6 +1048,7 @@ async fn process_mcp_request(
         "ping" => JsonRpcResponse::ok(req.id, json!({})),
         "tools/list" => {
             let mut tools = core_tool_schemas();
+            tools.extend(fd_tools_browser::browser_tool_schemas());
             tools.extend(fd_tools_desktop::desktop_tool_schemas());
             tools.extend(state.mcp_proxy.list_aggregated_tools().await);
             JsonRpcResponse::ok(req.id, json!({ "tools": tools }))
@@ -1171,7 +1172,8 @@ async fn dispatch_tool(
             | "pc_notify"
             | "pc_window_list"
             | "pc_process_kill"
-    ) || fd_tools_desktop::is_desktop_tool(tool_name);
+    ) || fd_tools_desktop::is_desktop_tool(tool_name)
+        || fd_tools_browser::is_browser_tool(tool_name);
 
     let use_guard_loop =
         (target_node != "local" && is_remote_capable) || fd_tools_desktop::is_desktop_tool(tool_name);
@@ -1303,6 +1305,8 @@ async fn dispatch_tool(
             .map(|v| v.to_string())
     } else if fd_tools_desktop::is_desktop_tool(tool_name) {
         fd_tools_desktop::exec_desktop_tool(tool_name, &args).await
+    } else if fd_tools_browser::is_browser_tool(tool_name) {
+        fd_tools_browser::exec_browser_tool(&state.workspace_root, tool_name, &args).await
     } else {
         match tool_name {
             "fs_read" => fd_tools_dev::exec_fs_read(&state.workspace_root, &args).await,
@@ -1347,25 +1351,6 @@ async fn dispatch_tool(
             "cluster_list_nodes" => Ok(state.nodes.list_nodes().await.to_string()),
             "skill_list" => state.skills.list().map(|v| serde_json::to_string_pretty(&v).unwrap()),
             "skill_load" => state.skills.load(args["name"].as_str().unwrap_or("")),
-            "browser_navigate_snapshot" => {
-                let url = args["url"].as_str().unwrap_or("");
-                let port = args.get("debug_port").and_then(|v| v.as_u64()).unwrap_or(9222) as u16;
-                let auto_launch = args.get("auto_launch").and_then(|v| v.as_bool()).unwrap_or(false);
-                let profile_dir = match args.get("profile_dir").and_then(|v| v.as_str()) {
-                    Some(rel) => resolve_safe_path(&state.workspace_root, rel).ok(),
-                    None => Some(state.workspace_root.join(format!(".praxlink-browser-profile-{}", port))),
-                };
-                fd_tools_browser::browser_navigate_and_snapshot_with_opts(
-                    fd_tools_browser::BrowserOptions {
-                        debug_port: port,
-                        auto_launch,
-                        profile_dir,
-                    },
-                    url,
-                )
-                .await
-                .map(|v| v.to_string())
-            }
             "ops_sys_info" => fd_tools_ops::exec_ops_sys_info(&args).await,
             "ops_docker_ps" => fd_tools_ops::exec_ops_docker_ps(&args).await,
             "ops_docker_logs" => fd_tools_ops::exec_ops_docker_logs(&args).await,
@@ -1402,6 +1387,12 @@ async fn dispatch_tool(
                     | "desktop_batch"
                     | "desktop_control"
                     | "desktop_window"
+                    | "browser_screenshot"
+                    | "browser_navigate_snapshot"
+                    | "browser_click"
+                    | "browser_type"
+                    | "browser_press"
+                    | "browser_scroll"
             ) {
                 let max_edge = args
                     .get("max_edge")
@@ -1423,6 +1414,7 @@ async fn dispatch_tool(
                 let target_scope = args
                     .get("window_id")
                     .or_else(|| args.get("app"))
+                    .or_else(|| args.get("tab_id"))
                     .and_then(|v| v.as_str())
                     .unwrap_or("screen");
                 let gate_key = format!("{}:{}:{}", target_node, tool_name, target_scope);
