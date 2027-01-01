@@ -152,6 +152,8 @@ body::before {
 }
 .auth-badge.isolated { color: var(--success); border-color: rgba(52, 211, 153, 0.32); background: rgba(16, 185, 129, 0.1); }
 .auth-badge.legacy { color: var(--warn); border-color: rgba(245, 158, 11, 0.32); background: rgba(245, 158, 11, 0.1); }
+.auth-badge.compact { color: #38bdf8; border-color: rgba(56, 189, 248, 0.32); background: rgba(56, 189, 248, 0.1); }
+.auth-badge.full { color: var(--text-muted); border-color: var(--border); background: rgba(148, 163, 184, 0.08); }
 
 .status-dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; flex-shrink: 0; }
 .status-dot.online { background: var(--success); box-shadow: 0 0 8px rgba(52, 211, 153, 0.7); }

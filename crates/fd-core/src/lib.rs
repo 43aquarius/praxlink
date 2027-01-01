@@ -288,7 +288,21 @@ impl PolicyEngine {
             | "desktop_list_windows"
             | "desktop_list_apps"
             | "browser_snapshot"
-            | "browser_screenshot" => RiskLevel::L0,
+            | "browser_screenshot"
+            | "discover_tools" => RiskLevel::L0,
+            "invoke_tool" => {
+                let target = args
+                    .get("name")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .unwrap_or("");
+                if target.is_empty() || target == "invoke_tool" {
+                    RiskLevel::L2
+                } else {
+                    let inner_args = args.get("arguments").cloned().unwrap_or_else(|| json!({}));
+                    self.evaluate(target, &inner_args)
+                }
+            }
             "pc_clipboard" => {
                 match args.get("action").and_then(|v| v.as_str()).unwrap_or("read") {
                     "read" => RiskLevel::L0,
@@ -383,7 +397,8 @@ impl PolicyEngine {
                 "desktop_list_windows", "desktop_list_apps",
                 "desktop_control (get)", "desktop_window (list_displays/list_surfaces/vdd_status)",
                 "desktop_notifications (list)",
-                "browser_snapshot", "browser_screenshot", "browser_tabs (list)", "browser_profiles (list)"
+                "browser_snapshot", "browser_screenshot", "browser_tabs (list)", "browser_profiles (list)",
+                "discover_tools"
             ],
             "l1_audited": [
                 "fs_write", "fs_patch", "job_kill",

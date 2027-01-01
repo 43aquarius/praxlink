@@ -7,7 +7,7 @@ use fd_hub::{
     build_router,
     events::ConsoleEvent,
     mesh::NodeRegistry,
-    AuthTokens, HubState,
+    AuthTokens, HubState, ToolProfile,
 };
 use fd_mcp_proxy::{
     skills::SkillLoader,
@@ -64,6 +64,12 @@ enum Commands {
         /// Optional external tunnel addon to auto-start on boot (tsbridge | cloudflared | ngrok)
         #[arg(long)]
         tunnel: Option<String>,
+        /// MCP tools/list exposure profile: 'full' (default, all tools) or 'compact' (core tools + discover_tools/invoke_tool)
+        #[arg(long, env = "PRAXLINK_TOOL_PROFILE", default_value = "full")]
+        tool_profile: String,
+        /// Loopback WebSocket port for the PraxLink MV3 browser extension bridge (0 to disable)
+        #[arg(long, env = "PRAXLINK_BROWSER_BRIDGE_PORT", default_value_t = fd_tools_browser::bridge::DEFAULT_BRIDGE_PORT)]
+        browser_bridge_port: u16,
     },
     Hub {
         #[arg(long, default_value = "0.0.0.0:8765")]
@@ -91,6 +97,12 @@ enum Commands {
         /// Optional external tunnel addon to auto-start on boot (tsbridge | cloudflared | ngrok)
         #[arg(long)]
         tunnel: Option<String>,
+        /// MCP tools/list exposure profile: 'full' (default, all tools) or 'compact' (core tools + discover_tools/invoke_tool)
+        #[arg(long, env = "PRAXLINK_TOOL_PROFILE", default_value = "full")]
+        tool_profile: String,
+        /// Loopback WebSocket port for the PraxLink MV3 browser extension bridge (0 to disable)
+        #[arg(long, env = "PRAXLINK_BROWSER_BRIDGE_PORT", default_value_t = fd_tools_browser::bridge::DEFAULT_BRIDGE_PORT)]
+        browser_bridge_port: u16,
     },
     Node {
         #[arg(long)]
@@ -111,6 +123,9 @@ enum Commands {
         /// Ignore environment proxy variables (HTTPS_PROXY/HTTP_PROXY/ALL_PROXY) and connect directly
         #[arg(long, default_value_t = false)]
         no_proxy: bool,
+        /// Loopback WebSocket port for the PraxLink MV3 browser extension bridge on this node (0 to disable)
+        #[arg(long, env = "PRAXLINK_BROWSER_BRIDGE_PORT", default_value_t = fd_tools_browser::bridge::DEFAULT_BRIDGE_PORT)]
+        browser_bridge_port: u16,
     },
     /// Manage optional external tunnel addons (tsbridge, cloudflared, ngrok)
     Addon {
@@ -159,6 +174,9 @@ enum Commands {
         /// Embed token in URL path (/mcp/<token>) instead of Authorization header
         #[arg(long, default_value_t = false)]
         path_auth: bool,
+        /// Optional MCP tool exposure profile ('full' | 'compact'; appends ?tool_profile=compact when compact)
+        #[arg(long)]
+        tool_profile: Option<String>,
         /// Print merged JSON preview without modifying any files
         #[arg(long, default_value_t = false)]
         dry_run: bool,
@@ -265,7 +283,12 @@ async fn main() -> Result<()> {
             mcp_config,
             enable_desktop,
             tunnel,
+            tool_profile,
+            browser_bridge_port,
         } => {
+            let parsed_profile = ToolProfile::parse(&tool_profile).ok_or_else(|| {
+                anyhow!("Invalid --tool-profile '{}': expected 'full' or 'compact'", tool_profile)
+            })?;
             let ws = normalize_workspace(workspace)?;
             let (auth, gen_mcp, gen_node) =
                 resolve_auth_tokens(token, mcp_token, node_token, auto_split_tokens);
@@ -280,6 +303,8 @@ async fn main() -> Result<()> {
                 mcp_config,
                 enable_desktop,
                 tunnel,
+                parsed_profile,
+                browser_bridge_port,
             )
             .await?;
         }
@@ -293,7 +318,12 @@ async fn main() -> Result<()> {
             mcp_config,
             enable_desktop,
             tunnel,
+            tool_profile,
+            browser_bridge_port,
         } => {
+            let parsed_profile = ToolProfile::parse(&tool_profile).ok_or_else(|| {
+                anyhow!("Invalid --tool-profile '{}': expected 'full' or 'compact'", tool_profile)
+            })?;
             let ws = normalize_workspace(std::env::current_dir()?)?;
             let (auth, gen_mcp, gen_node) =
                 resolve_auth_tokens(token, mcp_token, node_token, auto_split_tokens);
@@ -308,6 +338,8 @@ async fn main() -> Result<()> {
                 mcp_config,
                 enable_desktop,
                 tunnel,
+                parsed_profile,
+                browser_bridge_port,
             )
             .await?;
         }
@@ -319,6 +351,7 @@ async fn main() -> Result<()> {
             token,
             proxy,
             no_proxy,
+            browser_bridge_port,
         } => {
             let resolved_token = token
                 .filter(|s| !s.trim().is_empty())
@@ -359,6 +392,14 @@ async fn main() -> Result<()> {
             println!("  PID       : {}", std::process::id());
             println!("  Binary    : {}", exe_display);
             println!("  Workspace : {}", ws.display());
+            if browser_bridge_port > 0 {
+                println!(
+                    "  ExtBridge : ws://127.0.0.1:{}/ws  (token: .praxlink/browser-bridge-token.txt)",
+                    browser_bridge_port
+                );
+            } else {
+                println!("  ExtBridge : disabled (--browser-bridge-port 0)");
+            }
             println!("Connecting to Hub... (Press Ctrl+C to stop)");
             run_node_loop(RunnerConfig {
                 hub_ws_url: hub,
@@ -368,6 +409,7 @@ async fn main() -> Result<()> {
                 workspace_root: ws,
                 proxy_url: proxy,
                 no_proxy,
+                browser_bridge_port,
             })
             .await?;
         }
@@ -400,6 +442,7 @@ async fn main() -> Result<()> {
             url,
             token,
             path_auth,
+            tool_profile,
             dry_run,
             no_backup,
             keep_existing,
@@ -412,6 +455,7 @@ async fn main() -> Result<()> {
                 url,
                 token,
                 path_auth,
+                tool_profile,
                 dry_run,
                 no_backup,
                 keep_existing,
@@ -485,6 +529,8 @@ async fn start_hub(
     mcp_config: Option<PathBuf>,
     enable_desktop: bool,
     tunnel: Option<String>,
+    tool_profile: ToolProfile,
+    browser_bridge_port: u16,
 ) -> Result<()> {
     if let Err(e) = fd_tools_desktop::init_desktop_runtime() {
         tracing::warn!("Desktop runtime init warning: {}", e);
@@ -553,6 +599,22 @@ async fn start_hub(
     let node_isolated = auth.is_node_isolated();
 
     let trusted_nodes = storage.list_trusted_nodes().await.unwrap_or_default();
+    let bridge_status = if browser_bridge_port > 0 {
+        match fd_tools_browser::bridge::start_global_bridge(&workspace_root, browser_bridge_port).await {
+            Ok(st) => Some(st),
+            Err(e) => {
+                tracing::warn!(
+                    "Could not start browser extension bridge on port {}: {}",
+                    browser_bridge_port,
+                    e
+                );
+                None
+            }
+        }
+    } else {
+        None
+    };
+
     let ws_display = workspace_root.display().to_string();
     let addons = AddonManager::new(listen.port(), Some(storage.clone()), Some(event_tx.clone()));
     addons.load_persisted_config().await;
@@ -572,6 +634,7 @@ async fn start_hub(
         desktop_locks: Arc::new(fd_hub::DesktopActingLocks::default()),
         addons: addons.clone(),
         pairing: fd_hub::pairing::PairingManager::default(),
+        tool_profile,
     };
 
     let app = build_router(state);
@@ -626,6 +689,16 @@ async fn start_hub(
     println!("  Health    : http://{}/health", listen);
     println!("  MCP URL   : http://{}/mcp  (Bearer Header)", listen);
     println!("  MCP Web   : http://{}/mcp/<MCP_TOKEN>  (Path Auth)", listen);
+    println!("  Profile   : {}  (override per request via ?tool_profile=compact|full)", tool_profile);
+    if let Some(ref br) = bridge_status {
+        println!(
+            "  ExtBridge : {}  (token: {})",
+            br.ws_url.as_deref().unwrap_or("loopback"),
+            br.token_path.as_deref().unwrap_or(".praxlink/browser-bridge-token.txt")
+        );
+    } else if browser_bridge_port == 0 {
+        println!("  ExtBridge : disabled (--browser-bridge-port 0)");
+    }
     if node_isolated {
         println!("  Auth Mode : Role-Isolated (Nodes cannot access /mcp or /api/*)");
     } else if is_split {

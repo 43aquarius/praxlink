@@ -48,7 +48,8 @@
 | **代码、Git 与异步 Shell** | 工作区路径沙箱内文件读写、精确替换补丁（`fs_patch`）、glob/regex 搜索、Git 状态与双栏 Diff；`shell_exec` 默认 8 秒同步等待（最高 20 秒），超时自动转后台 `job_id`（`job_poll`/`job_kill`），自带 300 秒进程树看门狗。 |
 | **混合桌面 GUI（A11y + 视觉）** | 内嵌 `vercel-labs/agent-desktop`（Windows UIA / macOS AX / Linux AT-SPI），自动检测 `tree_status`（`rich`/`thin`/`empty`），支持 `desktop_find`（含 `near_text` 同行锚点上下文）、`desktop_batch`（单轮最多 12 步 + `dry_run`）、0–1000 归一化坐标与 `grid`/`crop` 网格裁剪、`FrameChangeGate` 变化门控截图及剪贴板无损中文输入（`desktop_input_paste`）。 |
 | **Android 双引擎手机节点** | 原生 `praxlink.apk`（R8 压缩约 2 MiB，CI 硬上限 ≤ 3 MiB）：支持 **Shizuku UID 2000 硬件输入（`InputManagerGlobal`）+ 特权 `UiAutomation` 控件树**（免开系统无障碍、空闲 60 秒断连、384 KiB Binder 裁剪）与**按需无障碍**降级、**HeldDrag** 零惯性滚动、单调 **`seq` / `stale_ref`** 防误点校验、断连 **`outcome_unknown`** 防重放、**VirtualDisplay（`screen=1`）**、**SensitiveScreenGuard** + 内存 **SecretRedactor** 脱敏、小弹窗感知 **Settle** 与温控/自动解锁。 |
-| **PC 控制与浏览器 CDP** | 变化门控截屏、系统剪贴板、打开文件/网址/应用、系统通知、窗口与进程管理；`browser_navigate_snapshot` 支持 `auto_launch` 拉起独立端口隔离配置目录的 Chrome/Edge 调试实例，不干扰日常浏览器。 |
+| **PC 控制与双后端浏览器** | 变化门控截屏、系统剪贴板、打开文件/网址/应用、系统通知、窗口与进程管理；11 个 `browser_*` 工具同时支持 **CDP**（`auto_launch`、持久化/临时配置隔离）与零依赖 **MV3 浏览器扩展桥接**（`apps/browser-extension`，仅监听 `127.0.0.1:9334` + `chrome.debugger`，无需重启日常浏览器，保持 `navigator.webdriver=false`）。 |
+| **Compact 工具收敛模式** | 支持 `--tool-profile compact`（或单请求 `?tool_profile=compact` / `X-PraxLink-Tool-Profile: compact`），将 `tools/list` 收敛为 17 个高频核心工具 + `discover_tools` / `invoke_tool`，大幅降低长对话上下文开销，且完整继承 L0/L1/L2 策略审批、急停与审计记录。 |
 | **运维、Docker 与多节点 Mesh** | 集群主机监控（`ops_sys_info`）、Docker 容器状态/日志/启停（带守护进程/权限错误分级），以及穿透 NAT/防火墙的**反向 WebSocket 组网**（`/ws/node`）。 |
 | **零信任安全与双语 Web 控制台** | 内嵌 React Web 控制台（`/ui`），支持**一键中英文切换**、实时 SSE 调用流、L2 与敏感屏一键审批卡片、多节点 Git Diff 工作台、集群广播 Shell、Token 隔离状态指示与 **`E-STOP (Esc×2)` 急停开关**。 |
 | **上游 MCP 代理与技能库** | 支持 `--mcp-config mcp.json` 挂载任意社区 stdio MCP 服务（自动命名空间 `mcp_<server>__<tool>`），并通过 `skill_list` / `skill_load` 按需加载工作区 Markdown 技能手册。 |
@@ -201,7 +202,7 @@ praxlink install-mcp --target cursor --token replace-with-your-secret-token --dr
 praxlink install-mcp --target cursor --token replace-with-your-secret-token
 ```
 
-支持的 `--target`：`claude-desktop`、`claude-code`、`cursor`、`windsurf`、`vscode`、`cline`、`all`（或 `--path <FILE>`）。
+支持的 `--target`：`claude-desktop`、`claude-code`、`cursor`、`windsurf`、`vscode`、`cline`、`all`（或 `--path <FILE>`）。可追加 `--tool-profile compact` 自动写入 `?tool_profile=compact` 以收敛初始工具清单。
 
 ```json
 {
@@ -345,17 +346,25 @@ praxlink install-mcp --target cursor --token replace-with-your-secret-token
 </details>
 
 <details open>
-<summary><strong>5. 浏览器 CDP、集群与技能（5 个）</strong></summary>
+<summary><strong>5. 浏览器（CDP + MV3 扩展桥）、集群与动态发现</strong></summary>
 
 | 工具名 | 风险 | 说明 |
 | :--- | :---: | :--- |
-| `browser_navigate_snapshot` | L1 | 通过 Chrome/Edge CDP 打开网页并提取交互式 DOM，支持 `auto_launch` 与按端口隔离的 `--user-data-dir` |
+| `browser_launch` | L1 | 启动或连接 Chrome/Edge（支持隔离/持久化配置目录） |
+| `browser_profiles` | L0 / L1 / L2 | 列出本地 CDP 配置与已连接的 MV3 扩展配置（`list`）、清理缓存（`prune_cache`）或删除配置 |
+| `browser_tabs` | L0 / L1 | 列出、新建、激活或关闭标签页（CDP 与 MV3 扩展通用） |
+| `browser_navigate_snapshot` | L1 | 打开网页并提取 `@bN` 交互式 DOM 快照（支持 `backend`: `auto` \| `cdp` \| `extension` 与 `profile_alias`） |
+| `browser_snapshot` | L0 | 提取当前/指定标签页的精简交互式 DOM 快照 |
+| `browser_screenshot` | L0 | 截取浏览器视口画面并以 MCP `ImageContent` 返回 |
+| `browser_click` / `browser_type` / `browser_press` / `browser_scroll` / `browser_eval` | L1 | 点击、输入、按键、滚动及页面内执行 JS |
+| `discover_tools` / `invoke_tool` | L0 / 目标分级 | 在 `compact` 模式下暴露：按关键词/分类检索全部内置与上游工具 Schema，并在完整安全策略与审计护栏下调用 |
 | `cluster_list_nodes` | L0 | 列出当前在线的本地、远端与 Android 节点 |
 | `artifact_read` | L0 | 按 `artifact_id` 分段读取转存的大体积日志或产物 |
-| `skill_list` | L0 | 列出工作区可用的 Markdown 技能 |
-| `skill_load` | L0 | 按名称加载技能完整说明 |
+| `skill_list` / `skill_load` | L0 | 列出并按名称加载工作区 Markdown 技能 |
 
 </details>
+
+> **MV3 浏览器扩展桥接（`apps/browser-extension`）**：在 Chrome/Edge 扩展管理页开启开发者模式加载 `apps/browser-extension`，填入 `.praxlink/browser-bridge-token.txt` 中的 256-bit 本地令牌即可零重启复用日常登录态（`chrome.debugger` 进程内执行，保持 `navigator.webdriver=false`）。详见 [`apps/browser-extension/README.md`](apps/browser-extension/README.md)。
 
 ---
 
@@ -384,7 +393,9 @@ praxlink local \
   [--auto-split-tokens] \
   [--skills-dir .praxlink/skills] \
   [--mcp-config <FILE>] \
-  [--enable-desktop]
+  [--enable-desktop] \
+  [--tool-profile full|compact] \
+  [--browser-bridge-port 9334]   # 设为 0 可关闭扩展桥
 
 # 独立中心 Hub（多节点与 Android 组网）
 praxlink hub \
@@ -392,7 +403,9 @@ praxlink hub \
   --token <ADMIN_TOKEN> \
   [--mcp-token <MCP_TOKEN>] \
   [--node-token <NODE_TOKEN>] \
-  [--auto-split-tokens]
+  [--auto-split-tokens] \
+  [--tool-profile full|compact] \
+  [--browser-bridge-port 9334]
 
 # 远端执行节点（支持多 Hub 故障切换与 HTTP/SOCKS5 代理）
 praxlink node \
@@ -401,11 +414,12 @@ praxlink node \
   [--proxy http://127.0.0.1:7897 | --no-proxy] \
   --id <NODE_ID> \
   --token <NODE_TOKEN> \
-  --workspace <DIR>
+  --workspace <DIR> \
+  [--browser-bridge-port 9334]
 
 # 环境自检（支持 --redact 隐私脱敏报障）、MCP 自动写入与外置穿透组件管理
 praxlink doctor [--hub http://127.0.0.1:8765] [--redact] [--json]
-praxlink install-mcp --target cursor --token <MCP_TOKEN> [--dry-run]
+praxlink install-mcp --target cursor --token <MCP_TOKEN> [--tool-profile compact] [--dry-run]
 praxlink addon list | install <tsbridge|cloudflared|ngrok> | uninstall <name>
 ```
 

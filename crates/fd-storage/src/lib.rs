@@ -115,4 +115,57 @@ impl Storage {
         .await?;
         Ok(())
     }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn record_tool_event(
+        &self,
+        event_id: &str,
+        session_id: &str,
+        node_id: &str,
+        tool_name: &str,
+        risk_level: &str,
+        args_json: &str,
+        result_summary: &str,
+        status: &str,
+        duration_ms: u64,
+    ) -> Result<()> {
+        let now = Utc::now().timestamp();
+        sqlx::query(
+            "INSERT OR IGNORE INTO sessions (id, default_node_id, created_at, updated_at) VALUES (?1, ?2, ?3, ?3)",
+        )
+        .bind(session_id)
+        .bind(node_id)
+        .bind(now)
+        .execute(&self.pool)
+        .await?;
+
+        sqlx::query(
+            "INSERT OR REPLACE INTO tool_events (id, session_id, node_id, tool_name, risk_level, args_json, result_summary, status, duration_ms, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+        )
+        .bind(event_id)
+        .bind(session_id)
+        .bind(node_id)
+        .bind(tool_name)
+        .bind(risk_level)
+        .bind(args_json)
+        .bind(result_summary)
+        .bind(status)
+        .bind(duration_ms as i64)
+        .bind(now)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    pub async fn count_tool_events(&self, tool_name: &str, status: &str) -> Result<i64> {
+        let row: (i64,) = sqlx::query_as(
+            "SELECT COUNT(*) FROM tool_events WHERE tool_name = ?1 AND status = ?2",
+        )
+        .bind(tool_name)
+        .bind(status)
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(row.0)
+    }
 }

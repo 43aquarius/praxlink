@@ -65,6 +65,7 @@ pub struct InstallMcpOptions {
     pub url: String,
     pub token: Option<String>,
     pub path_auth: bool,
+    pub tool_profile: Option<String>,
     pub dry_run: bool,
     pub no_backup: bool,
     pub keep_existing: bool,
@@ -166,24 +167,52 @@ fn resolve_default_config_path(kind: ClientKind) -> Result<PathBuf> {
     }
 }
 
+fn append_tool_profile_query(url: &str, tool_profile: Option<&str>) -> String {
+    let Some(raw) = tool_profile.map(str::trim).filter(|s| !s.is_empty()) else {
+        return url.to_string();
+    };
+    let lower = raw.to_ascii_lowercase();
+    if lower != "compact" {
+        return url.to_string();
+    }
+    if url.contains("tool_profile=") {
+        return url.to_string();
+    }
+    if url.contains('?') {
+        format!("{}&tool_profile=compact", url)
+    } else {
+        format!("{}?tool_profile=compact", url)
+    }
+}
+
 fn build_server_entry(
     kind: ClientKind,
     raw_url: &str,
     token: Option<&str>,
     path_auth: bool,
+    tool_profile: Option<&str>,
 ) -> Value {
-    let base_url = raw_url.trim().trim_end_matches('/');
+    let trimmed = raw_url.trim();
+    let (base_part, existing_query) = match trimmed.split_once('?') {
+        Some((b, q)) => (b.trim_end_matches('/'), Some(q)),
+        None => (trimmed.trim_end_matches('/'), None),
+    };
     let clean_token = token.map(str::trim).filter(|s| !s.is_empty());
 
-    let effective_url = if path_auth {
+    let mut effective_url = if path_auth {
         if let Some(tok) = clean_token {
-            format!("{}/{}", base_url, tok)
+            format!("{}/{}", base_part, tok)
         } else {
-            base_url.to_string()
+            base_part.to_string()
         }
     } else {
-        base_url.to_string()
+        base_part.to_string()
     };
+    if let Some(q) = existing_query {
+        effective_url.push('?');
+        effective_url.push_str(q);
+    }
+    effective_url = append_tool_profile_query(&effective_url, tool_profile);
 
     let mut entry = Map::new();
     match kind {
@@ -370,6 +399,14 @@ pub fn run_install_mcp(opts: InstallMcpOptions) -> Result<()> {
             url
         );
     }
+    if let Some(ref tp) = opts.tool_profile {
+        if fd_hub::ToolProfile::parse(tp).is_none() {
+            bail!(
+                "Invalid --tool-profile '{}': expected 'full' or 'compact'",
+                tp
+            );
+        }
+    }
 
     let targets = resolve_targets(&opts)?;
     let mut results = Vec::with_capacity(targets.len());
@@ -390,6 +427,7 @@ pub fn run_install_mcp(opts: InstallMcpOptions) -> Result<()> {
             url,
             opts.token.as_deref(),
             opts.path_auth,
+            opts.tool_profile.as_deref(),
         );
         let root_key = kind.root_key();
         let (status, merged_json) = merge_mcp_json(
@@ -453,4 +491,46 @@ pub fn run_install_mcp(opts: InstallMcpOptions) -> Result<()> {
         }
     }
     Ok(())
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn build_server_entry_appends_compact_tool_profile_query() {
+        let base = format!("{}://{}:{}/mcp", "http", "127.0.0.1", 8765);
+        let entry = build_server_entry(
+            ClientKind::Cursor,
+            &base,
+            Some("tok123"),
+            false,
+            Some("compact"),
+        );
+        assert_eq!(entry["url"], format!("{}?tool_profile=compact", base));
+        assert_eq!(entry["headers"]["Authorization"], "Bearer tok123");
+
+        let path_entry = build_server_entry(
+            ClientKind::ClaudeCode,
+            &base,
+            Some("tok123"),
+            true,
+            Some("compact"),
+        );
+        assert_eq!(
+            path_entry["url"],
+            format!("{}/tok123?tool_profile=compact", base)
+        );
+        assert!(path_entry.get("headers").is_none());
+
+        let full_entry = build_server_entry(
+            ClientKind::Vscode,
+            &base,
+            None,
+            false,
+            Some("full"),
+        );
+        assert_eq!(full_entry["url"], base);
+    }
 }

@@ -1,9 +1,10 @@
+use crate::bridge::{global_bridge, global_bridge_status};
 use crate::cdp::{
     activate_tab, close_tab, create_tab, list_targets, parse_key_combo, resolve_cdp_endpoint,
-    CdpSession,
+    CdpEndpoint, CdpSession,
 };
 use crate::profile::{
-    delete_managed_profile, list_profiles, prune_profile_cache, resolve_profile,
+    delete_managed_profile, list_profiles, prune_profile_cache, resolve_profile, ResolvedProfile,
 };
 use anyhow::{anyhow, bail, Result};
 use serde_json::{json, Value};
@@ -23,6 +24,74 @@ fn opt_bool(args: &Value, key: &str, default: bool) -> bool {
 
 fn opt_u64(args: &Value, key: &str, default: u64) -> u64 {
     args.get(key).and_then(|v| v.as_u64()).unwrap_or(default)
+}
+
+fn has_explicit_cdp_args(args: &Value) -> bool {
+    args.get("debug_port").is_some()
+        || opt_str(args, "profile_dir").is_some()
+        || opt_str(args, "profile_name").is_some()
+        || opt_str(args, "profile_mode").is_some()
+        || opt_bool(args, "auto_launch", false)
+        || opt_bool(args, "headless", false)
+}
+
+async fn resolve_extension_endpoint(profile_alias: Option<&str>) -> Result<(CdpEndpoint, bool)> {
+    let bridge = global_bridge().await.ok_or_else(|| {
+        anyhow!(
+            "EXTENSION_BRIDGE_DISABLED: Browser extension bridge is not running on this node. Restart without `--browser-bridge-port 0`."
+        )
+    })?;
+    let (profile_id, resolved_alias) = bridge.resolve_profile(profile_alias).await?;
+    Ok((
+        CdpEndpoint::ExtensionBridge {
+            profile_id,
+            profile_alias: resolved_alias,
+            bridge_port: bridge.port(),
+        },
+        false,
+    ))
+}
+
+async fn resolve_browser_endpoint(
+    args: &Value,
+    prof: &ResolvedProfile,
+    allow_auto_launch: bool,
+    initial_url: Option<&str>,
+) -> Result<(CdpEndpoint, bool)> {
+    let backend = opt_str(args, "backend")
+        .unwrap_or("auto")
+        .to_ascii_lowercase();
+    let profile_alias = opt_str(args, "profile_alias");
+
+    match backend.as_str() {
+        "extension" => resolve_extension_endpoint(profile_alias).await,
+        "cdp" => resolve_cdp_endpoint(prof, allow_auto_launch, initial_url).await,
+        "auto" => {
+            if profile_alias.is_some() {
+                return resolve_extension_endpoint(profile_alias).await;
+            }
+            if !allow_auto_launch && !has_explicit_cdp_args(args) {
+                if let Some(bridge) = global_bridge().await {
+                    if bridge.has_connected_profiles().await {
+                        let (profile_id, resolved_alias) = bridge.resolve_profile(None).await?;
+                        return Ok((
+                            CdpEndpoint::ExtensionBridge {
+                                profile_id,
+                                profile_alias: resolved_alias,
+                                bridge_port: bridge.port(),
+                            },
+                            false,
+                        ));
+                    }
+                }
+            }
+            resolve_cdp_endpoint(prof, allow_auto_launch, initial_url).await
+        }
+        other => bail!(
+            "Invalid browser backend '{}': expected 'auto', 'cdp', or 'extension'",
+            other
+        ),
+    }
 }
 
 async fn eval_json(session: &mut CdpSession, expression: &str) -> Result<Value> {
@@ -400,10 +469,10 @@ async fn attach_post_action_views(
 pub async fn exec_browser_launch(workspace_root: &Path, args: &Value) -> Result<Value> {
     let prof = resolve_profile(workspace_root, args)?;
     let initial_url = opt_str(args, "url");
-    let (endpoint, launched) = resolve_cdp_endpoint(&prof, true, initial_url).await?;
+    let (endpoint, launched) = resolve_browser_endpoint(args, &prof, true, initial_url).await?;
     let tabs = list_targets(&endpoint).await.unwrap_or_default();
 
-    Ok(json!({
+    let mut out = json!({
         "ok": true,
         "launched": launched,
         "profile_mode": prof.mode.as_str(),
@@ -419,13 +488,29 @@ pub async fn exec_browser_launch(workspace_root: &Path, args: &Value) -> Result<
             "title": t.title,
             "url": t.url
         })).collect::<Vec<_>>(),
-    }))
+    });
+    if let CdpEndpoint::ExtensionBridge {
+        ref profile_id,
+        ref profile_alias,
+        bridge_port,
+    } = endpoint
+    {
+        out["backend"] = json!("extension");
+        out["profile_id"] = json!(profile_id);
+        out["profile_alias"] = json!(profile_alias);
+        out["bridge_port"] = json!(bridge_port);
+    }
+    Ok(out)
 }
 
 pub async fn exec_browser_profiles(workspace_root: &Path, args: &Value) -> Result<Value> {
     let action = opt_str(args, "action").unwrap_or("list");
     match action {
-        "list" => list_profiles(workspace_root),
+        "list" => {
+            let mut val = list_profiles(workspace_root)?;
+            val["extension_bridge"] = serde_json::to_value(global_bridge_status().await)?;
+            Ok(val)
+        }
         "prune_cache" => {
             let name = opt_str(args, "profile_name");
             let dry_run = opt_bool(args, "dry_run", false);
@@ -449,7 +534,7 @@ pub async fn exec_browser_profiles(workspace_root: &Path, args: &Value) -> Resul
 
 pub async fn exec_browser_tabs(workspace_root: &Path, args: &Value) -> Result<Value> {
     let prof = resolve_profile(workspace_root, args)?;
-    let (endpoint, launched) = resolve_cdp_endpoint(&prof, false, None).await?;
+    let (endpoint, launched) = resolve_browser_endpoint(args, &prof, false, None).await?;
     let action = opt_str(args, "action").unwrap_or("list");
 
     match action {
@@ -510,7 +595,7 @@ pub async fn exec_browser_navigate_snapshot(workspace_root: &Path, args: &Value)
     let target_url = opt_str(args, "url")
         .ok_or_else(|| anyhow!("browser_navigate_snapshot requires non-empty `url`"))?;
     let prof = resolve_profile(workspace_root, args)?;
-    let (endpoint, _) = resolve_cdp_endpoint(&prof, false, None).await?;
+    let (endpoint, _) = resolve_browser_endpoint(args, &prof, false, None).await?;
     let mut session = CdpSession::attach_tab(&endpoint, opt_str(args, "tab_id")).await?;
 
     session
@@ -533,7 +618,7 @@ pub async fn exec_browser_navigate_snapshot(workspace_root: &Path, args: &Value)
 
 pub async fn exec_browser_snapshot(workspace_root: &Path, args: &Value) -> Result<Value> {
     let prof = resolve_profile(workspace_root, args)?;
-    let (endpoint, _) = resolve_cdp_endpoint(&prof, false, None).await?;
+    let (endpoint, _) = resolve_browser_endpoint(args, &prof, false, None).await?;
     let mut session = CdpSession::attach_tab(&endpoint, opt_str(args, "tab_id")).await?;
     let max_elements = opt_u64(args, "max_elements", 120) as usize;
     let text_limit = opt_u64(args, "text_limit", 1500) as usize;
@@ -542,7 +627,7 @@ pub async fn exec_browser_snapshot(workspace_root: &Path, args: &Value) -> Resul
 
 pub async fn exec_browser_screenshot(workspace_root: &Path, args: &Value) -> Result<Value> {
     let prof = resolve_profile(workspace_root, args)?;
-    let (endpoint, _) = resolve_cdp_endpoint(&prof, false, None).await?;
+    let (endpoint, _) = resolve_browser_endpoint(args, &prof, false, None).await?;
     let mut session = CdpSession::attach_tab(&endpoint, opt_str(args, "tab_id")).await?;
     let full_page = opt_bool(args, "full_page", false);
     capture_raw_screenshot(&mut session, full_page).await
@@ -550,7 +635,7 @@ pub async fn exec_browser_screenshot(workspace_root: &Path, args: &Value) -> Res
 
 pub async fn exec_browser_click(workspace_root: &Path, args: &Value) -> Result<Value> {
     let prof = resolve_profile(workspace_root, args)?;
-    let (endpoint, _) = resolve_cdp_endpoint(&prof, false, None).await?;
+    let (endpoint, _) = resolve_browser_endpoint(args, &prof, false, None).await?;
     let mut session = CdpSession::attach_tab(&endpoint, opt_str(args, "tab_id")).await?;
     let (x, y, target_meta) = resolve_target_point(&mut session, args, true).await?
         .ok_or_else(|| anyhow!("Failed to resolve click target"))?;
@@ -576,7 +661,7 @@ pub async fn exec_browser_type(workspace_root: &Path, args: &Value) -> Result<Va
         .and_then(|v| v.as_str())
         .ok_or_else(|| anyhow!("browser_type requires `text`"))?;
     let prof = resolve_profile(workspace_root, args)?;
-    let (endpoint, _) = resolve_cdp_endpoint(&prof, false, None).await?;
+    let (endpoint, _) = resolve_browser_endpoint(args, &prof, false, None).await?;
     let mut session = CdpSession::attach_tab(&endpoint, opt_str(args, "tab_id")).await?;
 
     let focused_target = if let Some((x, y, meta)) = resolve_target_point(&mut session, args, false).await?
@@ -644,7 +729,7 @@ pub async fn exec_browser_press(workspace_root: &Path, args: &Value) -> Result<V
         .or_else(|| opt_str(args, "key"))
         .ok_or_else(|| anyhow!("browser_press requires `combo` (e.g. 'Enter', 'Escape', 'Ctrl+A')"))?;
     let prof = resolve_profile(workspace_root, args)?;
-    let (endpoint, _) = resolve_cdp_endpoint(&prof, false, None).await?;
+    let (endpoint, _) = resolve_browser_endpoint(args, &prof, false, None).await?;
     let mut session = CdpSession::attach_tab(&endpoint, opt_str(args, "tab_id")).await?;
 
     dispatch_key(&mut session, combo).await?;
@@ -662,7 +747,7 @@ pub async fn exec_browser_press(workspace_root: &Path, args: &Value) -> Result<V
 
 pub async fn exec_browser_scroll(workspace_root: &Path, args: &Value) -> Result<Value> {
     let prof = resolve_profile(workspace_root, args)?;
-    let (endpoint, _) = resolve_cdp_endpoint(&prof, false, None).await?;
+    let (endpoint, _) = resolve_browser_endpoint(args, &prof, false, None).await?;
     let mut session = CdpSession::attach_tab(&endpoint, opt_str(args, "tab_id")).await?;
 
     let direction = opt_str(args, "direction").unwrap_or("down");
@@ -728,7 +813,7 @@ pub async fn exec_browser_eval(workspace_root: &Path, args: &Value) -> Result<Va
     let expression = opt_str(args, "expression")
         .ok_or_else(|| anyhow!("browser_eval requires non-empty `expression`"))?;
     let prof = resolve_profile(workspace_root, args)?;
-    let (endpoint, _) = resolve_cdp_endpoint(&prof, false, None).await?;
+    let (endpoint, _) = resolve_browser_endpoint(args, &prof, false, None).await?;
     let mut session = CdpSession::attach_tab(&endpoint, opt_str(args, "tab_id")).await?;
     let value = eval_json(&mut session, expression).await?;
 

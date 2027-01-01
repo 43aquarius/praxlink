@@ -3,6 +3,9 @@ pub mod approval;
 pub mod events;
 pub mod mesh;
 pub mod pairing;
+pub mod tool_profile;
+
+pub use tool_profile::ToolProfile;
 
 use axum::{
     extract::{Path, Query, Request, State},
@@ -199,6 +202,7 @@ pub struct HubState {
     pub desktop_locks: Arc<DesktopActingLocks>,
     pub addons: addons::AddonManager,
     pub pairing: pairing::PairingManager,
+    pub tool_profile: ToolProfile,
 }
 
 fn is_loopback_host(host: &str) -> bool {
@@ -321,6 +325,7 @@ pub fn build_router(state: HubState) -> Router {
         ));
 
     let ks_health = state.killswitch.clone();
+    let health_tool_profile = state.tool_profile.as_str();
     Router::new()
         .route(
             "/health",
@@ -338,6 +343,7 @@ pub fn build_router(state: HubState) -> Router {
                         "workspace": ws,
                         "token_isolation": token_isolation,
                         "node_isolated": node_isolated,
+                        "tool_profile": health_tool_profile,
                         "emergency_stopped": ks.is_active(),
                         "emergency_stop_reason": ks.reason()
                     }))
@@ -980,27 +986,43 @@ async fn handle_mcp_delete() -> StatusCode {
     StatusCode::NO_CONTENT
 }
 
+#[derive(Deserialize, Default)]
+struct McpQueryParams {
+    tool_profile: Option<String>,
+}
+
 async fn handle_mcp_post(
     State(state): State<HubState>,
+    Query(query): Query<McpQueryParams>,
     headers: HeaderMap,
     Json(req): Json<JsonRpcRequest>,
 ) -> Response {
-    process_mcp_request(state, headers, None, req).await
+    process_mcp_request(state, headers, None, query.tool_profile, req).await
 }
 
 async fn handle_mcp_path_post(
     State(state): State<HubState>,
     Path(path_token): Path<String>,
+    Query(query): Query<McpQueryParams>,
     headers: HeaderMap,
     Json(req): Json<JsonRpcRequest>,
 ) -> Response {
-    process_mcp_request(state, headers, Some(path_token), req).await
+    process_mcp_request(state, headers, Some(path_token), query.tool_profile, req).await
+}
+
+async fn collect_all_tool_schemas(state: &HubState) -> Vec<Value> {
+    let mut tools = core_tool_schemas();
+    tools.extend(fd_tools_browser::browser_tool_schemas());
+    tools.extend(fd_tools_desktop::desktop_tool_schemas());
+    tools.extend(state.mcp_proxy.list_aggregated_tools().await);
+    tools
 }
 
 async fn process_mcp_request(
     state: HubState,
     headers: HeaderMap,
     path_token: Option<String>,
+    query_profile: Option<String>,
     req: JsonRpcRequest,
 ) -> Response {
     let bearer_ok = extract_bearer(&headers)
@@ -1047,10 +1069,18 @@ async fn process_mcp_request(
         ),
         "ping" => JsonRpcResponse::ok(req.id, json!({})),
         "tools/list" => {
-            let mut tools = core_tool_schemas();
-            tools.extend(fd_tools_browser::browser_tool_schemas());
-            tools.extend(fd_tools_desktop::desktop_tool_schemas());
-            tools.extend(state.mcp_proxy.list_aggregated_tools().await);
+            let effective_profile = query_profile
+                .as_deref()
+                .and_then(ToolProfile::parse)
+                .or_else(|| {
+                    headers
+                        .get("x-praxlink-tool-profile")
+                        .and_then(|v| v.to_str().ok())
+                        .and_then(ToolProfile::parse)
+                })
+                .unwrap_or(state.tool_profile);
+            let all_tools = collect_all_tool_schemas(&state).await;
+            let tools = tool_profile::build_tools_list(all_tools, effective_profile);
             JsonRpcResponse::ok(req.id, json!({ "tools": tools }))
         }
         "tools/call" => dispatch_tool(&state, &session_id, req.id, &req.params).await,
@@ -1071,12 +1101,65 @@ async fn dispatch_tool(
     id: Option<Value>,
     params: &Value,
 ) -> JsonRpcResponse {
-    let tool_name = params.get("name").and_then(|v| v.as_str()).unwrap_or("");
-    let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
+    let raw_name = params.get("name").and_then(|v| v.as_str()).unwrap_or("");
+    let raw_args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
+
+    if raw_name == "invoke_tool" {
+        let inner_name = raw_args
+            .get("name")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .unwrap_or("");
+        if inner_name.is_empty() {
+            return JsonRpcResponse::ok(
+                id,
+                json!({
+                    "isError": true,
+                    "content": [{ "type": "text", "text": "invoke_tool requires a non-empty `name` string" }]
+                }),
+            );
+        }
+        if inner_name == "invoke_tool" {
+            return JsonRpcResponse::ok(
+                id,
+                json!({
+                    "isError": true,
+                    "content": [{ "type": "text", "text": "Recursive `invoke_tool` calls are not permitted" }]
+                }),
+            );
+        }
+        let inner_args = match raw_args.get("arguments") {
+            None | Some(Value::Null) => json!({}),
+            Some(v) if v.is_object() => v.clone(),
+            Some(_) => {
+                return JsonRpcResponse::ok(
+                    id,
+                    json!({
+                        "isError": true,
+                        "content": [{ "type": "text", "text": "invoke_tool `arguments` must be a JSON object" }]
+                    }),
+                );
+            }
+        };
+        return dispatch_tool_inner(state, session_id, id, inner_name, inner_args).await;
+    }
+
+    dispatch_tool_inner(state, session_id, id, raw_name, raw_args).await
+}
+
+async fn dispatch_tool_inner(
+    state: &HubState,
+    session_id: &str,
+    id: Option<Value>,
+    tool_name: &str,
+    args: Value,
+) -> JsonRpcResponse {
     let target_node = args.get("node").and_then(|v| v.as_str()).unwrap_or("local");
 
     let event_id = format!("evt_{}", &Uuid::new_v4().simple().to_string()[..10]);
     let risk = state.policy.evaluate(tool_name, &args);
+    let risk_label = format!("{:?}", risk);
+    let args_audit = redact_secrets(&serde_json::to_string(&args).unwrap_or_default());
     let started = Instant::now();
 
     let _ = state.event_tx.send(ConsoleEvent::ToolStarted {
@@ -1096,13 +1179,29 @@ async fn dispatch_tool(
             "[EMERGENCY STOP ACTIVE] Mutating tool '{}' on node '{}' is blocked ({}). Reset emergency stop in the Console or via POST /api/emergency-stop/reset to resume.",
             tool_name, target_node, reason
         );
+        let ks_dur = started.elapsed().as_millis() as u64;
+        let ks_sum: String = msg.chars().take(200).collect();
+        let _ = state
+            .storage
+            .record_tool_event(
+                &event_id,
+                session_id,
+                target_node,
+                tool_name,
+                &risk_label,
+                &args_audit,
+                &ks_sum,
+                "blocked_killswitch",
+                ks_dur,
+            )
+            .await;
         let _ = state.event_tx.send(ConsoleEvent::ToolFinished {
             event_id,
             session_id: session_id.to_string(),
             tool: tool_name.to_string(),
             ok: false,
-            duration_ms: started.elapsed().as_millis() as u64,
-            summary: msg.chars().take(200).collect(),
+            duration_ms: ks_dur,
+            summary: ks_sum,
         });
         return JsonRpcResponse::ok(
             id,
@@ -1143,9 +1242,24 @@ async fn dispatch_tool(
             .request_or_bypass(state, session_id, target_node, tool_name, &summary)
             .await
         {
+            let err_s = e.to_string();
+            let _ = state
+                .storage
+                .record_tool_event(
+                    &event_id,
+                    session_id,
+                    target_node,
+                    tool_name,
+                    &risk_label,
+                    &args_audit,
+                    &err_s.chars().take(200).collect::<String>(),
+                    "rejected",
+                    started.elapsed().as_millis() as u64,
+                )
+                .await;
             return JsonRpcResponse::ok(
                 id,
-                json!({ "isError": true, "content": [{ "type": "text", "text": e.to_string() }] }),
+                json!({ "isError": true, "content": [{ "type": "text", "text": err_s }] }),
             );
         }
     }
@@ -1348,6 +1462,10 @@ async fn dispatch_tool(
                 let lim = args.get("limit").and_then(|v| v.as_u64()).unwrap_or(4000) as usize;
                 state.storage.read_artifact(aid, off, lim).await
             }
+            "discover_tools" => {
+                let all_tools = collect_all_tool_schemas(state).await;
+                Ok(tool_profile::exec_discover_tools(&all_tools, &args).to_string())
+            }
             "cluster_list_nodes" => Ok(state.nodes.list_nodes().await.to_string()),
             "skill_list" => state.skills.list().map(|v| serde_json::to_string_pretty(&v).unwrap()),
             "skill_load" => state.skills.load(args["name"].as_str().unwrap_or("")),
@@ -1432,18 +1550,33 @@ async fn dispatch_tool(
                     target_node,
                     vis_opts,
                 ) {
+                    let vis_summary = format!(
+                        "image/jpeg ({} B b64{}) on {}",
+                        vis.image_base64.len(),
+                        if vis.inline_in_text { ", inline" } else { "" },
+                        target_node
+                    );
+                    let _ = state
+                        .storage
+                        .record_tool_event(
+                            &event_id,
+                            session_id,
+                            target_node,
+                            tool_name,
+                            &risk_label,
+                            &args_audit,
+                            &vis_summary,
+                            "ok",
+                            duration_ms,
+                        )
+                        .await;
                     let _ = state.event_tx.send(ConsoleEvent::ToolFinished {
                         event_id,
                         session_id: session_id.to_string(),
                         tool: tool_name.to_string(),
                         ok: true,
                         duration_ms,
-                        summary: format!(
-                            "image/jpeg ({} B b64{}) on {}",
-                            vis.image_base64.len(),
-                            if vis.inline_in_text { ", inline" } else { "" },
-                            target_node
-                        ),
+                        summary: vis_summary,
                     });
                     let content = if vis.inline_in_text {
                         json!([
@@ -1465,25 +1598,55 @@ async fn dispatch_tool(
                 raw
             };
             let text = state.storage.maybe_offload(session_id, "stdout", safe_raw).await.unwrap_or_default();
+            let ok_summary: String = text.chars().take(160).collect();
+            let _ = state
+                .storage
+                .record_tool_event(
+                    &event_id,
+                    session_id,
+                    target_node,
+                    tool_name,
+                    &risk_label,
+                    &args_audit,
+                    &ok_summary,
+                    "ok",
+                    duration_ms,
+                )
+                .await;
             let _ = state.event_tx.send(ConsoleEvent::ToolFinished {
                 event_id,
                 session_id: session_id.to_string(),
                 tool: tool_name.to_string(),
                 ok: true,
                 duration_ms,
-                summary: text.chars().take(160).collect(),
+                summary: ok_summary,
             });
             JsonRpcResponse::ok(id, json!({ "content": [{ "type": "text", "text": text }] }))
         }
         Err(e) => {
             let err_text = format!("{:#}", e);
+            let err_summary: String = err_text.chars().take(200).collect();
+            let _ = state
+                .storage
+                .record_tool_event(
+                    &event_id,
+                    session_id,
+                    target_node,
+                    tool_name,
+                    &risk_label,
+                    &args_audit,
+                    &err_summary,
+                    "error",
+                    duration_ms,
+                )
+                .await;
             let _ = state.event_tx.send(ConsoleEvent::ToolFinished {
                 event_id,
                 session_id: session_id.to_string(),
                 tool: tool_name.to_string(),
                 ok: false,
                 duration_ms,
-                summary: err_text.chars().take(200).collect(),
+                summary: err_summary,
             });
             JsonRpcResponse::ok(
                 id,
@@ -1520,6 +1683,7 @@ mod tests {
             desktop_locks: Arc::new(DesktopActingLocks::default()),
             addons: addons::AddonManager::default(),
             pairing: pairing::PairingManager::default(),
+            tool_profile: ToolProfile::Full,
         };
         let app = build_router(state.clone());
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -2087,5 +2251,225 @@ OPENAI_API_KEY=sk-proj-1234567890abcdefghijklmnop
         assert!(is_mutating_desktop_tool("desktop_window", &json!({"action": "move_to_display"})));
         assert!(is_mutating_desktop_tool("desktop_window", &json!({"action": "vdd_enable"})));
         assert!(is_mutating_desktop_tool("desktop_window", &json!({"action": "vdd_disable"})));
+    }
+
+    #[tokio::test]
+    async fn compact_profile_discover_and_invoke_enforces_security_pipeline() {
+        let (base, ws, state) = spawn_test_hub("compact-secret-tok").await;
+        std::fs::write(ws.join("hello.txt"), "world-123").unwrap();
+        let client = reqwest::Client::new();
+
+        // 1. Default full vs query override ?tool_profile=compact
+        let list_req = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}});
+        let full_resp: Value = client
+            .post(format!("{}/mcp", base))
+            .bearer_auth("compact-secret-tok")
+            .json(&list_req)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let compact_resp: Value = client
+            .post(format!("{}/mcp?tool_profile=compact", base))
+            .bearer_auth("compact-secret-tok")
+            .json(&list_req)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+
+        let full_tools = full_resp["result"]["tools"].as_array().unwrap();
+        let compact_tools = compact_resp["result"]["tools"].as_array().unwrap();
+        assert!(compact_tools.len() < full_tools.len());
+        let compact_names: Vec<&str> = compact_tools
+            .iter()
+            .filter_map(|t| t["name"].as_str())
+            .collect();
+        assert!(compact_names.contains(&"discover_tools"));
+        assert!(compact_names.contains(&"invoke_tool"));
+        assert!(!compact_names.contains(&"fs_delete"));
+
+        // 2. discover_tools returns folded tool schema on demand
+        let disc_resp: Value = client
+            .post(format!("{}/mcp?tool_profile=compact", base))
+            .bearer_auth("compact-secret-tok")
+            .json(&json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": {
+                    "name": "discover_tools",
+                    "arguments": { "names": ["fs_delete", "ops_sys_info"] }
+                }
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let disc_text = disc_resp["result"]["content"][0]["text"].as_str().unwrap();
+        let disc_val: Value = serde_json::from_str(disc_text).unwrap();
+        assert_eq!(disc_val["matched_count"], 2);
+        assert!(disc_val["tools"][0].get("inputSchema").is_some());
+
+        // 3. invoke_tool executes a real tool and writes audit record under real tool name
+        let inv_ok: Value = client
+            .post(format!("{}/mcp?tool_profile=compact", base))
+            .bearer_auth("compact-secret-tok")
+            .json(&json!({
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "tools/call",
+                "params": {
+                    "name": "invoke_tool",
+                    "arguments": {
+                        "name": "fs_read",
+                        "arguments": { "path": "hello.txt" }
+                    }
+                }
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(inv_ok["result"].get("isError").is_none());
+        let read_txt = inv_ok["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(read_txt.contains("world-123"));
+
+        // Verify SQLite audit logged real tool name `fs_read` (not `invoke_tool`)
+        let audited = state
+            .storage
+            .count_tool_events("fs_read", "ok")
+            .await
+            .unwrap();
+        assert_eq!(audited, 1);
+
+        // 4. Recursive invoke_tool must be rejected immediately
+        let inv_rec: Value = client
+            .post(format!("{}/mcp", base))
+            .bearer_auth("compact-secret-tok")
+            .json(&json!({
+                "jsonrpc": "2.0",
+                "id": 4,
+                "method": "tools/call",
+                "params": {
+                    "name": "invoke_tool",
+                    "arguments": { "name": "invoke_tool", "arguments": {} }
+                }
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(inv_rec["result"]["isError"], true);
+        assert!(inv_rec["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("Recursive"));
+
+        // 5. KillSwitch must block mutating tool invoked via invoke_tool
+        state.killswitch.trigger("test stop");
+        let inv_ks: Value = client
+            .post(format!("{}/mcp", base))
+            .bearer_auth("compact-secret-tok")
+            .json(&json!({
+                "jsonrpc": "2.0",
+                "id": 5,
+                "method": "tools/call",
+                "params": {
+                    "name": "invoke_tool",
+                    "arguments": {
+                        "name": "fs_write",
+                        "arguments": { "path": "blocked.txt", "content": "nope" }
+                    }
+                }
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(inv_ks["result"]["isError"], true);
+        assert!(inv_ks["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("EMERGENCY STOP ACTIVE"));
+        assert!(!ws.join("blocked.txt").exists());
+        state.killswitch.reset();
+
+        // 6. L2 tool invoked via invoke_tool must trigger HITL approval and respect rejection
+        let base_for_l2 = base.clone();
+        let client_for_l2 = client.clone();
+        let l2_call = tokio::spawn(async move {
+            client_for_l2
+                .post(format!("{}/mcp", base_for_l2))
+                .bearer_auth("compact-secret-tok")
+                .json(&json!({
+                    "jsonrpc": "2.0",
+                    "id": 6,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "invoke_tool",
+                        "arguments": {
+                            "name": "fs_delete",
+                            "arguments": { "path": "hello.txt" }
+                        }
+                    }
+                }))
+                .send()
+                .await
+                .unwrap()
+                .json::<Value>()
+                .await
+                .unwrap()
+        });
+
+        let mut approval_id = String::new();
+        for _ in 0..30 {
+            let pending = state.approvals.list_pending().await;
+            if let Some(p) = pending.first() {
+                assert_eq!(p.tool, "fs_delete");
+                approval_id = p.approval_id.clone();
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        assert!(!approval_id.is_empty(), "L2 tool via invoke_tool must enqueue approval");
+
+        let decide_resp = client
+            .post(format!("{}/api/approvals/{}/decide", base, approval_id))
+            .bearer_auth("compact-secret-tok")
+            .json(&json!({ "decision": "rejected", "note": "denied in test" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(decide_resp.status(), 200);
+
+        let l2_res = l2_call.await.unwrap();
+        assert_eq!(l2_res["result"]["isError"], true);
+        assert!(ws.join("hello.txt").exists(), "rejected fs_delete must not delete file");
+
+        // 7. /health exposes tool_profile
+        let health: Value = client
+            .get(format!("{}/health", base))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(health["tool_profile"], "full");
+
+        let _ = std::fs::remove_dir_all(ws);
     }
 }

@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>PraxLink Browser Bridge</title>
+  <link rel="stylesheet" href="popup.css" />
+</head>
+<body>
+  <div class="card">
+    <header class="hdr">
+      <div class="title">PraxLink Bridge</div>
+      <span id="status-pill" class="pill disconnected">Disconnected</span>
+    </header>
+
+    <div id="error-box" class="error hidden"></div>
+
+    <form id="cfg-form">
+      <label class="field">
+        <span>Profile Alias</span>
+        <input id="profile-alias" type="text" placeholder="e.g. Work, Personal, default" required />
+      </label>
+
+      <div class="row">
+        <label class="field">
+          <span>Loopback Port</span>
+          <input id="bridge-port" type="number" min="1" max="65535" value="9334" required />
+        </label>
+        <label class="field">
+          <span>Idle Detach (s)</span>
+          <input id="idle-detach" type="number" min="0" max="3600" value="60" />
+        </label>
+      </div>
+
+      <label class="field">
+        <span>Bridge Token (<code>.praxlink/browser-bridge-token.txt</code>)</span>
+        <input id="bridge-token" type="password" placeholder="Paste 64-char hex token" autocomplete="off" />
+      </label>
+
+      <label class="toggle">
+        <input id="bridge-enabled" type="checkbox" checked />
+        <span>Auto-connect to local PraxLink node</span>
+      </label>
+
+      <div class="actions">
+        <button type="submit" class="btn primary">Save &amp; Connect</button>
+        <button type="button" id="detach-btn" class="btn secondary">Detach Tabs (<span id="attached-count">0</span>)</button>
+      </div>
+    </form>
+
+    <footer class="meta">
+      <span id="profile-id-meta">ID: -</span>
+      <span id="bridge-ver-meta"></span>
+    </footer>
+  </div>
+  <script src="popup.js"></script>
+</body>
+</html>

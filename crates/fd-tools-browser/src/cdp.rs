@@ -1,3 +1,4 @@
+use crate::bridge::{global_bridge, ExtensionBridge};
 use crate::profile::{
     cdp_launch_hint, default_attach_hint, discover_default_browser_cdp, find_browser_binary,
     BrowserKind, ProfileMode, ResolvedProfile, DISK_CACHE_SIZE_BYTES, MEDIA_CACHE_SIZE_BYTES,
@@ -6,6 +7,8 @@ use anyhow::{anyhow, bail, Context, Result};
 use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::future::Future;
+use std::pin::Pin;
 use std::process::Stdio;
 use std::time::Duration;
 use tokio::net::TcpStream;
@@ -30,6 +33,12 @@ pub enum CdpEndpoint {
     HttpPort(u16),
     /// Browser-level WebSocket endpoint (e.g. `DevToolsActivePort` from `edge://inspect/#remote-debugging`).
     BrowserWs { port: u16, ws_url: String },
+    /// Reverse-connected MV3 Chrome/Edge extension using `chrome.debugger` over loopback WebSocket.
+    ExtensionBridge {
+        profile_id: String,
+        profile_alias: String,
+        bridge_port: u16,
+    },
 }
 
 impl CdpEndpoint {
@@ -37,6 +46,7 @@ impl CdpEndpoint {
         match self {
             Self::HttpPort(p) => *p,
             Self::BrowserWs { port, .. } => *port,
+            Self::ExtensionBridge { bridge_port, .. } => *bridge_port,
         }
     }
 
@@ -44,14 +54,60 @@ impl CdpEndpoint {
         match self {
             Self::HttpPort(_) => "http_cdp",
             Self::BrowserWs { .. } => "devtools_active_port_ws",
+            Self::ExtensionBridge { .. } => "extension_bridge",
         }
     }
 }
 
-pub struct CdpSession {
+pub type CdpBoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+/// Abstract transport for dispatching standard CDP JSON-RPC commands to a target tab.
+pub trait CdpTransport: Send {
+    fn call<'a>(&'a mut self, method: &'a str, params: Value) -> CdpBoxFuture<'a, Result<Value>>;
+}
+
+struct DirectWsTransport {
     ws: WebSocketStream<MaybeTlsStream<TcpStream>>,
     next_id: u64,
     session_id: Option<String>,
+}
+
+impl CdpTransport for DirectWsTransport {
+    fn call<'a>(&'a mut self, method: &'a str, params: Value) -> CdpBoxFuture<'a, Result<Value>> {
+        Box::pin(async move {
+            let id = self.next_id;
+            self.next_id += 1;
+            send_cdp_raw(
+                &mut self.ws,
+                id,
+                self.session_id.as_deref(),
+                method,
+                params,
+                15,
+            )
+            .await
+        })
+    }
+}
+
+struct ExtensionBridgeTransport {
+    bridge: ExtensionBridge,
+    profile_id: String,
+    tab_id: String,
+}
+
+impl CdpTransport for ExtensionBridgeTransport {
+    fn call<'a>(&'a mut self, method: &'a str, params: Value) -> CdpBoxFuture<'a, Result<Value>> {
+        Box::pin(async move {
+            self.bridge
+                .send_cdp(&self.profile_id, &self.tab_id, method, params)
+                .await
+        })
+    }
+}
+
+pub struct CdpSession {
+    transport: Box<dyn CdpTransport>,
     pub target: CdpTarget,
 }
 
@@ -141,19 +197,21 @@ async fn send_cdp_raw(
     }
 }
 
-impl CdpSession {
-    pub async fn call(&mut self, method: &str, params: Value) -> Result<Value> {
-        let id = self.next_id;
-        self.next_id += 1;
-        send_cdp_raw(
-            &mut self.ws,
-            id,
-            self.session_id.as_deref(),
-            method,
-            params,
-            15,
+async fn require_global_bridge() -> Result<ExtensionBridge> {
+    global_bridge().await.ok_or_else(|| {
+        anyhow!(
+            "EXTENSION_BRIDGE_DISABLED: Browser extension bridge is not running on this node (check --browser-bridge-port)."
         )
-        .await
+    })
+}
+
+impl CdpSession {
+    pub fn with_transport(transport: Box<dyn CdpTransport>, target: CdpTarget) -> Self {
+        Self { transport, target }
+    }
+
+    pub async fn call(&mut self, method: &str, params: Value) -> Result<Value> {
+        self.transport.call(method, params).await
     }
 
     pub async fn attach_tab(endpoint: &CdpEndpoint, tab_id: Option<&str>) -> Result<Self> {
@@ -174,9 +232,11 @@ impl CdpSession {
                 })?;
                 let ws = connect_ws(ws_url).await?;
                 Ok(Self {
-                    ws,
-                    next_id: 1,
-                    session_id: None,
+                    transport: Box::new(DirectWsTransport {
+                        ws,
+                        next_id: 1,
+                        session_id: None,
+                    }),
                     target,
                 })
             }
@@ -205,9 +265,29 @@ impl CdpSession {
                     .map(|s| s.to_string())
                     .ok_or_else(|| anyhow!("Target.attachToTarget returned no sessionId"))?;
                 Ok(Self {
-                    ws,
-                    next_id: 3,
-                    session_id: Some(sid),
+                    transport: Box::new(DirectWsTransport {
+                        ws,
+                        next_id: 3,
+                        session_id: Some(sid),
+                    }),
+                    target,
+                })
+            }
+            CdpEndpoint::ExtensionBridge { profile_id, .. } => {
+                let bridge = require_global_bridge().await?;
+                let tabs = bridge.list_tabs(profile_id).await?;
+                let target = select_target(&tabs, tab_id).ok_or_else(|| {
+                    anyhow!(
+                        "Browser extension profile '{}' is connected, but no matching debuggable tab was found.",
+                        profile_id
+                    )
+                })?;
+                Ok(Self {
+                    transport: Box::new(ExtensionBridgeTransport {
+                        bridge,
+                        profile_id: profile_id.clone(),
+                        tab_id: target.id.clone(),
+                    }),
                     target,
                 })
             }
@@ -307,6 +387,10 @@ pub async fn list_targets(endpoint: &CdpEndpoint) -> Result<Vec<CdpTarget>> {
             let res = send_cdp_raw(&mut ws, 1, None, "Target.getTargets", json!({}), 10).await?;
             Ok(parse_target_infos(&res))
         }
+        CdpEndpoint::ExtensionBridge { profile_id, .. } => {
+            let bridge = require_global_bridge().await?;
+            bridge.list_tabs(profile_id).await
+        }
     }
 }
 
@@ -361,6 +445,10 @@ pub async fn create_tab(endpoint: &CdpEndpoint, url: &str) -> Result<CdpTarget> 
                 ws_url: None,
             })
         }
+        CdpEndpoint::ExtensionBridge { profile_id, .. } => {
+            let bridge = require_global_bridge().await?;
+            bridge.create_tab(profile_id, target_url).await
+        }
     }
 }
 
@@ -387,6 +475,10 @@ pub async fn close_tab(endpoint: &CdpEndpoint, tab_id: &str) -> Result<bool> {
             .await?;
             Ok(res.get("success").and_then(|v| v.as_bool()).unwrap_or(true))
         }
+        CdpEndpoint::ExtensionBridge { profile_id, .. } => {
+            let bridge = require_global_bridge().await?;
+            bridge.close_tab(profile_id, tab_id).await
+        }
     }
 }
 
@@ -412,6 +504,10 @@ pub async fn activate_tab(endpoint: &CdpEndpoint, tab_id: &str) -> Result<bool> 
             )
             .await?;
             Ok(true)
+        }
+        CdpEndpoint::ExtensionBridge { profile_id, .. } => {
+            let bridge = require_global_bridge().await?;
+            bridge.activate_tab(profile_id, tab_id).await
         }
     }
 }
@@ -719,5 +815,45 @@ mod tests {
 
         assert!(parse_key_combo("BogusMod+A").is_err());
         assert!(parse_key_combo("").is_err());
+    }
+}
+
+
+#[cfg(test)]
+mod transport_tests {
+    use super::*;
+
+    struct MockTransport {
+        seen: Vec<(String, Value)>,
+    }
+
+    impl CdpTransport for MockTransport {
+        fn call<'a>(&'a mut self, method: &'a str, params: Value) -> CdpBoxFuture<'a, Result<Value>> {
+            Box::pin(async move {
+                self.seen.push((method.to_string(), params.clone()));
+                Ok(json!({ "echo_method": method, "echo_params": params }))
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn cdp_session_dispatches_through_abstract_transport() {
+        let target = CdpTarget {
+            id: "tab-42".to_string(),
+            title: "Mock".to_string(),
+            url: "https://example.test".to_string(),
+            target_type: "page".to_string(),
+            ws_url: None,
+        };
+        let mut session = CdpSession::with_transport(
+            Box::new(MockTransport { seen: Vec::new() }),
+            target,
+        );
+        let res = session
+            .call("Page.navigate", json!({ "url": "https://rust-lang.org" }))
+            .await
+            .unwrap();
+        assert_eq!(res["echo_method"], "Page.navigate");
+        assert_eq!(res["echo_params"]["url"], "https://rust-lang.org");
     }
 }

@@ -121,6 +121,14 @@ PraxLink supports background/secondary display workflows on Windows without bund
 - **Toggle Windows VDD adapter (L2 approval)**: Call `desktop_window(action="vdd_enable")` or `vdd_disable` (uses built-in `pnputil`; strictly whitelists recognized virtual adapters and refuses to touch physical GPUs). If running non-elevated, follow the returned `elevation_command`.
 - **Move windows & capture virtual screen**: Call `desktop_window(action="move_to_display", app="...", virtual_display=true)` (L1; handles negative coordinates and clamps oversized windows), then pass `virtual_display: true` to `desktop_screenshot` or `desktop_batch`.
 
+### Compact Tool Profile & MV3 Browser Extension Bridge
+- **Compact MCP Tool Profile** (reduces initial `tools/list` prompt overhead while keeping full L0/L1/L2 & audit enforcement):
+  - Start Hub with `--tool-profile compact` (or `PRAXLINK_TOOL_PROFILE=compact`), or override per client via `?tool_profile=compact` / `X-PraxLink-Tool-Profile: compact` (also supported by `praxlink install-mcp --tool-profile compact`).
+  - Exposes 17 high-frequency core tools plus `discover_tools` and `invoke_tool` (non-recursive; inherits inner tool's risk tier, HITL approval, E-STOP, and SQLite audit name).
+- **MV3 Browser Extension Bridge (`apps/browser-extension`)** (drive existing Chrome/Edge logins without `--remote-debugging-port` or browser restart):
+  - `praxlink local`, `hub`, and `node` automatically start a loopback-only WebSocket bridge on `127.0.0.1:9334` (`--browser-bridge-port`, set `0` to disable) and persist a 256-bit Bearer token in `<workspace>/.praxlink/browser-bridge-token.txt`.
+  - Load `apps/browser-extension` unpacked in Chrome/Edge, paste the token and set a **Profile Alias** (e.g. `Work`), then call any `browser_*` tool with `backend="auto"` (default) or `backend="extension"` + `profile_alias`.
+
 ### Optional External Tunnel Addons (Zero Bloat Default)
 Only install if the user needs public HTTPS for ChatGPT/Gemini Web or Tailscale connectivity:
 ```bash

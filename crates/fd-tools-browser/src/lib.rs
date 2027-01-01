@@ -1,4 +1,5 @@
 pub mod actions;
+pub mod bridge;
 pub mod cdp;
 pub mod profile;
 
@@ -101,6 +102,22 @@ fn common_connection_props() -> Map<String, Value> {
     m.insert(
         "node".into(),
         json!({ "type": "string", "description": "Target node id (default: local)" }),
+    );
+    m.insert(
+        "backend".into(),
+        json!({
+            "type": "string",
+            "enum": ["auto", "cdp", "extension"],
+            "default": "auto",
+            "description": "Browser transport backend: 'auto' (use connected PraxLink MV3 browser extension when no explicit CDP flags are passed, otherwise fall back to CDP), 'extension' (reverse-connected MV3 extension via chrome.debugger with navigator.webdriver=false), or 'cdp' (direct Chrome/Edge --remote-debugging-port)"
+        }),
+    );
+    m.insert(
+        "profile_alias".into(),
+        json!({
+            "type": "string",
+            "description": "Target browser profile alias (or profile_id) when routing through the PraxLink browser extension bridge (e.g. 'Work', 'Personal')"
+        }),
     );
     m.insert(
         "profile_mode".into(),
@@ -224,7 +241,7 @@ pub fn browser_tool_schemas() -> Vec<Value> {
         }),
         json!({
             "name": "browser_profiles",
-            "description": "Manage PraxLink browser profiles and disk usage: 'list' (show OS default browsers' CDP readiness and managed isolated profiles with reclaimable cache size), 'prune_cache' (safely delete Cache/Code Cache/models while preserving Cookies, Local Storage, IndexedDB, and logins), or 'delete' (L2 approval, remove an isolated/ephemeral profile).",
+            "description": "Manage PraxLink browser profiles, extension bridge status, and disk usage: 'list' (show connected MV3 extension profiles, OS default browsers' CDP readiness, and managed isolated profiles with reclaimable cache size), 'prune_cache' (safely delete Cache/Code Cache/models while preserving Cookies, Local Storage, IndexedDB, and logins), or 'delete' (L2 approval, remove an isolated/ephemeral profile).",
             "inputSchema": {
                 "type": "object",
                 "properties": {

@@ -48,7 +48,8 @@ Why PraxLink?
 | **Code, Git & Async Shell** | Workspace-jailed file read/write/patch/glob/grep, Git status & side-by-side diffs, and `shell_exec` with automatic 8s→async `job_id` handoff (`job_poll` / `job_kill`) and a 300s process-tree watchdog. |
 | **Hybrid Desktop GUI (A11y + Visual)** | Embedded `vercel-labs/agent-desktop` (Windows UIA / macOS AX / Linux AT-SPI) with `tree_status` (`rich`/`thin`/`empty`) detection, targeted `desktop_find` (with `near_text` & row context), `desktop_batch` (up to 12 actions + `dry_run`), 0–1000 visual coordinate fallback with `grid` & `crop`, `FrameChangeGate` change-gated screenshots, and clipboard-safe `desktop_input_paste` for CJK/IME. |
 | **Android Dual-Engine Node** | Native `praxlink.apk` (~2 MiB R8-shrunk, ≤ 3 MiB CI budget) featuring **Shizuku UID 2000 stealth hardware input (`InputManagerGlobal`) + privileged `UiAutomation`** (zero System Accessibility required, 60s idle disconnect, 384 KiB Binder cap) with **on-demand Accessibility** fallback, **HeldDrag** zero-inertia scrolling, monotonic **`seq` / `stale_ref`** anti-stale-click guards, **`outcome_unknown`** disconnect isolation, background **VirtualDisplay (`screen=1`)**, **SensitiveScreenGuard** + in-memory **SecretRedactor**, popup-aware **Settle**, thermal guard, Keystore AES-GCM auto-unlock, and bilingual UI. |
-| **PC Control & Browser CDP** | Change-gated screenshots, system clipboard, app/URL opener, OS notifications, window/process management, plus Chrome/Edge **CDP** navigation & DOM snapshots with `auto_launch` and isolated per-port profiles. |
+| **PC Control & Dual-Backend Browser** | Change-gated screenshots, clipboard, app/URL opener, OS notifications, window/process management, plus 11 `browser_*` tools supporting both **CDP** (`auto_launch`, persistent/ephemeral profiles) and a zero-dependency **MV3 Browser Extension Bridge** (`apps/browser-extension`, loopback WS `127.0.0.1:9334` + `chrome.debugger`, zero browser restart, `navigator.webdriver=false`). |
+| **Compact Tool Profile (Context Saver)** | Optional `--tool-profile compact` (or per-request `?tool_profile=compact` / `X-PraxLink-Tool-Profile: compact`) folds `tools/list` from 50+ schemas down to 17 high-frequency core tools plus `discover_tools` & `invoke_tool`, cutting prompt token overhead while preserving full L0/L1/L2 policy, HITL, E-STOP, and audit parity. |
 | **Ops, Docker & Multi-Node Mesh** | Fleet telemetry (`ops_sys_info`), Docker ps/logs/actions with daemon diagnostics, and an outbound **Reverse WebSocket Mesh** (`/ws/node`) linking NAT-behind workstations, Linux VPSes, and Android devices to one Hub. |
 | **Zero-Trust Security & Bilingual Console** | Built-in React Web Console (`/ui`) with **Chinese / English** toggle, live SSE stream, one-click L2 HITL & Android Guard approval cards, Git Diff workbench, fleet broadcast shell, role-scoped token isolation, and **Emergency Stop (`Esc×2`)**. |
 | **Upstream MCP Proxy & Skills** | Mount third-party stdio MCP servers (`--mcp-config mcp.json`) behind `/mcp` (`mcp_<server>__<tool>`), and load reusable Markdown playbooks via `skill_list` / `skill_load`. |
@@ -201,7 +202,7 @@ praxlink install-mcp --target cursor --token replace-with-your-secret-token --dr
 praxlink install-mcp --target cursor --token replace-with-your-secret-token
 ```
 
-Supported `--target` values: `claude-desktop`, `claude-code`, `cursor`, `windsurf`, `vscode`, `cline`, `all` (or `--path <FILE>`).
+Supported `--target` values: `claude-desktop`, `claude-code`, `cursor`, `windsurf`, `vscode`, `cline`, `all` (or `--path <FILE>`). Add `--tool-profile compact` to append `?tool_profile=compact` and shrink initial `tools/list` context.
 
 ```json
 {
@@ -345,17 +346,25 @@ PraxLink ships with **41 native tools** across 5 domains. Risk levels: **L0** (r
 </details>
 
 <details open>
-<summary><strong>5. Browser CDP, Cluster & Skills (5 tools)</strong></summary>
+<summary><strong>5. Browser (CDP + MV3 Extension Bridge), Cluster & Discovery</strong></summary>
 
 | Tool | Risk | Description |
 | :--- | :---: | :--- |
-| `browser_navigate_snapshot` | L1 | Control Chrome/Edge via CDP: navigate & extract interactive DOM with `auto_launch` + isolated per-port `--user-data-dir` |
+| `browser_launch` | L1 | Launch or attach Chrome/Edge with isolated/persistent profiles |
+| `browser_profiles` | L0 / L1 / L2 | List local CDP profiles & connected MV3 extension profiles (`list`), prune caches (`prune_cache`), or remove profiles |
+| `browser_tabs` | L0 / L1 | List, open, activate, or close browser tabs (CDP or MV3 extension) |
+| `browser_navigate_snapshot` | L1 | Navigate & extract interactive DOM with `@bN` refs (`backend`: `auto` \| `cdp` \| `extension`, optional `profile_alias`) |
+| `browser_snapshot` | L0 | Extract compact interactive DOM snapshot from the active/target tab |
+| `browser_screenshot` | L0 | Capture browser viewport screenshot as inline MCP `ImageContent` |
+| `browser_click` / `browser_type` / `browser_press` / `browser_scroll` / `browser_eval` | L1 | Interact with DOM refs, keyboard, scrolling, or evaluate JS in-page |
+| `discover_tools` / `invoke_tool` | L0 / Target | Exposed in `compact` mode: search all built-in + upstream schemas by keyword/category and invoke any tool with full L0/L1/L2 & audit enforcement |
 | `cluster_list_nodes` | L0 | List all online local, remote, and Android mesh nodes |
 | `artifact_read` | L0 | Read slices of offloaded large logs or artifacts by `artifact_id` |
-| `skill_list` | L0 | List available Markdown skills in the workspace |
-| `skill_load` | L0 | Load a skill's full instructions by name |
+| `skill_list` / `skill_load` | L0 | List and load reusable Markdown skills from `--skills-dir` |
 
 </details>
+
+> **MV3 Browser Extension Bridge (`apps/browser-extension`)**: Load unpacked in Chrome/Edge (`chrome://extensions`), paste the 256-bit loopback token from `.praxlink/browser-bridge-token.txt`, and drive your existing logged-in browser profiles via `chrome.debugger` with zero restart and `navigator.webdriver=false`. See [`apps/browser-extension/README.md`](apps/browser-extension/README.md).
 
 ---
 
@@ -384,7 +393,9 @@ praxlink local \
   [--auto-split-tokens] \
   [--skills-dir .praxlink/skills] \
   [--mcp-config <FILE>] \
-  [--enable-desktop]
+  [--enable-desktop] \
+  [--tool-profile full|compact] \
+  [--browser-bridge-port 9334]   # 0 to disable
 
 # Standalone central Hub (for multi-node & Android mesh)
 praxlink hub \
@@ -392,7 +403,9 @@ praxlink hub \
   --token <ADMIN_TOKEN> \
   [--mcp-token <MCP_TOKEN>] \
   [--node-token <NODE_TOKEN>] \
-  [--auto-split-tokens]
+  [--auto-split-tokens] \
+  [--tool-profile full|compact] \
+  [--browser-bridge-port 9334]
 
 # Remote Execution Node connecting to a Hub (with failover & proxy support)
 praxlink node \
@@ -401,11 +414,12 @@ praxlink node \
   [--proxy http://127.0.0.1:7897 | --no-proxy] \
   --id <NODE_ID> \
   --token <NODE_TOKEN> \
-  --workspace <DIR>
+  --workspace <DIR> \
+  [--browser-bridge-port 9334]
 
 # Environment diagnostics (with privacy redaction for bug reports) & MCP config merge
 praxlink doctor [--hub http://127.0.0.1:8765] [--redact] [--json]
-praxlink install-mcp --target cursor --token <MCP_TOKEN> [--dry-run]
+praxlink install-mcp --target cursor --token <MCP_TOKEN> [--tool-profile compact] [--dry-run]
 praxlink addon list | install <tsbridge|cloudflared|ngrok> | uninstall <name>
 ```
 

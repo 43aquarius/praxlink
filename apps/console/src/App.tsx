@@ -23,6 +23,7 @@ export const App: React.FC = () => {
   const [jobs, setJobs] = useState<JobInfo[]>([]);
   const [tokenIsolation, setTokenIsolation] = useState<boolean | null>(null);
   const [nodeIsolated, setNodeIsolated] = useState<boolean | null>(null);
+  const [toolProfile, setToolProfile] = useState<string | null>(null);
   const [emergencyStopped, setEmergencyStopped] = useState<boolean>(false);
   const [emergencyReason, setEmergencyReason] = useState<string>('');
   const [addonSignal, setAddonSignal] = useState<number>(0);
@@ -67,6 +68,7 @@ export const App: React.FC = () => {
       if (typeof res?.version === 'string' && res.version.trim()) setHubVersion(res.version.trim());
       if (typeof res?.token_isolation === 'boolean') setTokenIsolation(res.token_isolation);
       if (typeof res?.node_isolated === 'boolean') setNodeIsolated(res.node_isolated);
+      if (typeof res?.tool_profile === 'string' && res.tool_profile.trim()) setToolProfile(res.tool_profile.trim());
       if (typeof res?.emergency_stopped === 'boolean') setEmergencyStopped(res.emergency_stopped);
       if (typeof res?.emergency_stop_reason === 'string') setEmergencyReason(res.emergency_stop_reason);
     } catch {
@@ -402,6 +404,14 @@ export const App: React.FC = () => {
               title={nodeIsolated ? t('tokenIsolatedTitle') : t('tokenSingleTitle')}
             >
               {nodeIsolated ? t('tokenIsolated') : t('tokenSingle')}
+            </span>
+          )}
+          {toolProfile !== null && (
+            <span
+              className={`auth-badge ${toolProfile === 'compact' ? 'compact' : 'full'}`}
+              title={toolProfile === 'compact' ? t('toolProfileCompactTitle') : t('toolProfileFullTitle')}
+            >
+              {toolProfile === 'compact' ? t('toolProfileCompact') : t('toolProfileFull')}
             </span>
           )}
           <span className={`sse-pill ${connected ? 'online' : 'offline'}`}>

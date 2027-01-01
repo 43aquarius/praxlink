@@ -31,6 +31,7 @@ pub struct RunnerConfig {
     pub workspace_root: PathBuf,
     pub proxy_url: Option<String>,
     pub no_proxy: bool,
+    pub browser_bridge_port: u16,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -529,6 +530,26 @@ pub async fn run_node_loop(cfg: RunnerConfig) -> Result<()> {
     let hubs = build_hub_candidates(&cfg.hub_ws_url, &cfg.hub_fallback_urls);
     if hubs.is_empty() {
         bail!("At least one Hub WebSocket URL must be provided");
+    }
+
+    if cfg.browser_bridge_port > 0 {
+        match fd_tools_browser::bridge::start_global_bridge(
+            &cfg.workspace_root,
+            cfg.browser_bridge_port,
+        )
+        .await
+        {
+            Ok(st) => tracing::info!(
+                "Browser extension bridge listening on {} (token: {})",
+                st.ws_url.as_deref().unwrap_or("loopback"),
+                st.token_path.as_deref().unwrap_or(".praxlink/browser-bridge-token.txt")
+            ),
+            Err(e) => tracing::warn!(
+                "Could not start browser extension bridge on port {}: {}",
+                cfg.browser_bridge_port,
+                e
+            ),
+        }
     }
 
     let jobs = JobManager::new(None);
