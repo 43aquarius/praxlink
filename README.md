@@ -161,7 +161,7 @@ Grab the latest release from [**GitHub Releases**](https://github.com/43aquarius
 Add `--auto-split-tokens` (or explicit `--mcp-token` / `--node-token`) to isolate Admin, MCP client, and remote Node credentials automatically.
 
 ```text
-PraxLink v0.1.33 (Local Mode · Embedded Desktop GUI)
+PraxLink v0.1.34 (Local Mode · Embedded Desktop GUI)
   PID       : 18420
   Binary    : /path/to/praxlink
   Workspace : /path/to/your/project
