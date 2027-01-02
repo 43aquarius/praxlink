@@ -178,7 +178,7 @@ export const PairingModal: React.FC<PairingModalProps> = ({
                       aria-label="Android Pairing QR Code"
                     >
                       <rect width="100%" height="100%" fill="#ffffff" />
-                      <path d={qrSvg.path} fill="#0f172a" />
+                      <path d={qrSvg.path} fill="#141413" />
                     </svg>
                   ) : (
                     <div className="qr-placeholder">

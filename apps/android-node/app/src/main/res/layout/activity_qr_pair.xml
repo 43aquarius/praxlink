@@ -2,7 +2,7 @@
 <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="#020617">
+    android:background="#141413">
 
     <TextureView
         android:id="@+id/tvCameraPreview"
@@ -27,12 +27,12 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginTop="18dp"
-            android:background="#B30F172A"
+            android:background="#B3141413"
             android:paddingHorizontal="14dp"
             android:paddingVertical="8dp"
             android:text="@string/qr_scan_hint"
             android:textAlignment="center"
-            android:textColor="#F8FAFC"
+            android:textColor="#FAF9F5"
             android:textSize="13sp" />
     </LinearLayout>
 
@@ -41,7 +41,7 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_gravity="top"
-        android:background="#CC020617"
+        android:background="#CC141413"
         android:gravity="center_vertical"
         android:orientation="horizontal"
         android:paddingHorizontal="14dp"
@@ -52,12 +52,12 @@
             android:id="@+id/btnQrClose"
             android:layout_width="wrap_content"
             android:layout_height="38dp"
-            android:backgroundTint="#1E293B"
+            android:backgroundTint="#2B2A27"
             android:minWidth="0dp"
             android:paddingHorizontal="14dp"
             android:text="@string/btn_cancel"
             android:textAllCaps="false"
-            android:textColor="#E2E8F0"
+            android:textColor="#FAF9F5"
             android:textSize="12.5sp" />
 
         <TextView
@@ -66,7 +66,7 @@
             android:layout_marginStart="12dp"
             android:layout_weight="1"
             android:text="@string/qr_scan_title"
-            android:textColor="#F8FAFC"
+            android:textColor="#FAF9F5"
             android:textSize="16sp"
             android:textStyle="bold" />
     </LinearLayout>
@@ -76,7 +76,7 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_gravity="bottom"
-        android:background="#CC020617"
+        android:background="#CC141413"
         android:gravity="center"
         android:orientation="horizontal"
         android:padding="16dp">
@@ -85,10 +85,10 @@
             android:id="@+id/btnPasteUri"
             android:layout_width="match_parent"
             android:layout_height="44dp"
-            android:backgroundTint="#1E293B"
+            android:backgroundTint="#A9502E"
             android:text="@string/btn_paste_pair_uri"
             android:textAllCaps="false"
-            android:textColor="#E2E8F0"
+            android:textColor="#FFFFFF"
             android:textSize="13sp" />
     </LinearLayout>
 </FrameLayout>

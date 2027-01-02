@@ -91,13 +91,13 @@ function updateBadge() {
   if (connectionState === 'connected') {
     const count = attachedTabs.size;
     chrome.action.setBadgeText({ text: count > 0 ? String(count) : 'ON' });
-    chrome.action.setBadgeBackgroundColor({ color: '#10b981' });
+    chrome.action.setBadgeBackgroundColor({ color: '#4F6B36' });
   } else if (connectionState === 'connecting') {
     chrome.action.setBadgeText({ text: '...' });
-    chrome.action.setBadgeBackgroundColor({ color: '#f59e0b' });
+    chrome.action.setBadgeBackgroundColor({ color: '#8A5A12' });
   } else if (connectionState === 'auth_error') {
     chrome.action.setBadgeText({ text: 'ERR' });
-    chrome.action.setBadgeBackgroundColor({ color: '#ef4444' });
+    chrome.action.setBadgeBackgroundColor({ color: '#A63D2F' });
   } else {
     chrome.action.setBadgeText({ text: '' });
   }

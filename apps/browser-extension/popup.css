@@ -2,14 +2,29 @@
 body {
   margin: 0;
   width: 320px;
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-  background: #0f172a;
-  color: #e2e8f0;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", Roboto, sans-serif;
+  background: #FAF9F5;
+  color: #2B2A27;
   font-size: 13px;
 }
-.card { padding: 14px; display: flex; flex-direction: column; gap: 10px; }
-.hdr { display: flex; align-items: center; justify-content: space-between; }
-.title { font-weight: 700; font-size: 14px; letter-spacing: 0.2px; }
+.card {
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.hdr {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.title {
+  font-family: Georgia, "Songti SC", "Noto Serif SC", serif;
+  font-weight: 600;
+  font-size: 15px;
+  color: #141413;
+  letter-spacing: -0.01em;
+}
 .pill {
   font-size: 11px;
   font-weight: 600;
@@ -17,15 +32,27 @@ body {
   border-radius: 999px;
   border: 1px solid transparent;
 }
-.pill.connected { color: #34d399; background: rgba(16, 185, 129, 0.14); border-color: rgba(52, 211, 153, 0.35); }
-.pill.connecting { color: #fbbf24; background: rgba(245, 158, 11, 0.14); border-color: rgba(251, 191, 36, 0.35); }
-.pill.disconnected, .pill.auth_error { color: #fb7185; background: rgba(244, 63, 94, 0.14); border-color: rgba(251, 113, 133, 0.35); }
+.pill.connected {
+  color: #45592F;
+  background: rgba(79, 107, 54, 0.14);
+  border-color: rgba(79, 107, 54, 0.35);
+}
+.pill.connecting {
+  color: #7A4E0E;
+  background: rgba(138, 90, 18, 0.14);
+  border-color: rgba(138, 90, 18, 0.35);
+}
+.pill.disconnected, .pill.auth_error {
+  color: #8E2F23;
+  background: rgba(166, 61, 47, 0.12);
+  border-color: rgba(166, 61, 47, 0.35);
+}
 .error {
   font-size: 11.5px;
-  color: #fda4af;
-  background: rgba(244, 63, 94, 0.12);
-  border: 1px solid rgba(244, 63, 94, 0.3);
-  border-radius: 6px;
+  color: #8E2F23;
+  background: #FBEDEA;
+  border: 1px solid #E8C4BC;
+  border-radius: 8px;
   padding: 6px 8px;
   word-break: break-word;
 }
@@ -33,38 +60,50 @@ body {
 form { display: flex; flex-direction: column; gap: 9px; }
 .row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .field { display: flex; flex-direction: column; gap: 4px; }
-.field span { font-size: 11.5px; color: #94a3b8; }
-.field code { font-size: 10.5px; color: #7dd3fc; }
+.field span { font-size: 11.5px; color: #6B6A63; }
+.field code { font-size: 10.5px; color: #8A3C1F; }
 input[type="text"], input[type="number"], input[type="password"] {
   width: 100%;
   padding: 6px 8px;
-  border-radius: 6px;
-  border: 1px solid #334155;
-  background: #1e293b;
-  color: #f8fafc;
+  border-radius: 8px;
+  border: 1px solid #D3CFC0;
+  background: #FFFFFF;
+  color: #141413;
   font-size: 12.5px;
 }
-input:focus { outline: none; border-color: #38bdf8; }
-.toggle { display: flex; align-items: center; gap: 6px; font-size: 12px; color: #cbd5e1; cursor: pointer; }
+input:focus {
+  outline: none;
+  border-color: #A9502E;
+  box-shadow: 0 0 0 2px rgba(169, 80, 46, 0.14);
+}
+.toggle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: #3D3D3A;
+  cursor: pointer;
+}
+.toggle input { accent-color: #A9502E; }
 .actions { display: flex; gap: 8px; margin-top: 2px; }
 .btn {
   flex: 1;
   padding: 7px 10px;
-  border-radius: 6px;
+  border-radius: 8px;
   border: 1px solid transparent;
   font-size: 12px;
   font-weight: 600;
   cursor: pointer;
 }
-.btn.primary { background: #0284c7; color: #fff; }
-.btn.primary:hover { background: #0369a1; }
-.btn.secondary { background: #1e293b; color: #cbd5e1; border-color: #334155; }
-.btn.secondary:hover { background: #334155; }
+.btn.primary { background: #A9502E; color: #FFFFFF; }
+.btn.primary:hover { background: #8F4126; }
+.btn.secondary { background: #F0EEE6; color: #2B2A27; border-color: #E6E3D8; }
+.btn.secondary:hover { background: #E6E3D8; color: #141413; }
 .meta {
   display: flex;
   justify-content: space-between;
   font-size: 11px;
-  color: #64748b;
-  border-top: 1px solid #1e293b;
+  color: #6B6A63;
+  border-top: 1px solid #E6E3D8;
   padding-top: 8px;
 }

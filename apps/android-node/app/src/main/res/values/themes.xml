@@ -1,20 +1,25 @@
-<resources>
-    <style name="Theme.PraxLink" parent="Theme.Material3.Dark.NoActionBar">
-        <item name="colorPrimary">#38BDF8</item>
-        <item name="colorOnPrimary">#07101D</item>
-        <item name="colorSecondary">#34D399</item>
-        <item name="colorSurface">#0F172A</item>
-        <item name="android:windowBackground">#060A13</item>
-        <item name="android:statusBarColor">#060A13</item>
-        <item name="android:navigationBarColor">#060A13</item>
+<resources xmlns:tools="http://schemas.android.com/tools">
+    <style name="Theme.PraxLink" parent="Theme.Material3.Light.NoActionBar">
+        <item name="colorPrimary">#A9502E</item>
+        <item name="colorOnPrimary">#FFFFFF</item>
+        <item name="colorSecondary">#4F6B36</item>
+        <item name="colorOnSecondary">#FFFFFF</item>
+        <item name="colorSurface">#FFFFFF</item>
+        <item name="android:windowBackground">#FAF9F5</item>
+        <item name="android:statusBarColor">#FAF9F5</item>
+        <item name="android:navigationBarColor">#FAF9F5</item>
+        <item name="colorOnSurface">#141413</item>
+        <item name="colorOnSurfaceVariant">#6B6A63</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightNavigationBar" tools:targetApi="27">true</item>
         <item name="alertDialogTheme">@style/ThemeOverlay.PraxLink.Dialog</item>
     </style>
 
     <style name="ThemeOverlay.PraxLink.Dialog" parent="ThemeOverlay.Material3.MaterialAlertDialog">
-        <item name="colorSurface">#0F172A</item>
-        <item name="colorSurfaceContainerHigh">#131E34</item>
-        <item name="colorOnSurface">#F8FAFC</item>
-        <item name="colorOnSurfaceVariant">#94A3B8</item>
-        <item name="colorPrimary">#38BDF8</item>
+        <item name="colorSurface">#FFFFFF</item>
+        <item name="colorSurfaceContainerHigh">#F5F4EE</item>
+        <item name="colorOnSurface">#141413</item>
+        <item name="colorOnSurfaceVariant">#6B6A63</item>
+        <item name="colorPrimary">#A9502E</item>
     </style>
 </resources>

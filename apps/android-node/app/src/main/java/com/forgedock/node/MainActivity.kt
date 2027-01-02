@@ -242,11 +242,11 @@ class MainActivity : AppCompatActivity() {
                     MeshClientService.connState.collectLatest { st ->
                         tvConnStatus.text = getString(R.string.status_conn_fmt, st.toLabel(this@MainActivity))
                         val accent = when (st) {
-                            is MeshClientService.ConnState.Connected -> Color.parseColor("#34D399")
+                            is MeshClientService.ConnState.Connected -> Color.parseColor("#4F6B36")
                             is MeshClientService.ConnState.Connecting,
-                            is MeshClientService.ConnState.Reconnecting -> Color.parseColor("#FBBF24")
-                            is MeshClientService.ConnState.MissingConfig -> Color.parseColor("#F87171")
-                            MeshClientService.ConnState.Disconnected -> Color.parseColor("#94A3B8")
+                            is MeshClientService.ConnState.Reconnecting -> Color.parseColor("#7A4E0E")
+                            is MeshClientService.ConnState.MissingConfig -> Color.parseColor("#A63D2F")
+                            MeshClientService.ConnState.Disconnected -> Color.parseColor("#6B6A63")
                         }
                         tvConnStatus.setTextColor(accent)
                         viewConnDot.backgroundTintList = ColorStateList.valueOf(accent)
@@ -256,7 +256,7 @@ class MainActivity : AppCompatActivity() {
                     MeshClientService.running.collectLatest { isRun ->
                         btnToggleConnect.text = getString(if (isRun) R.string.btn_disconnect else R.string.btn_connect)
                         btnToggleConnect.backgroundTintList = ColorStateList.valueOf(
-                            Color.parseColor(if (isRun) "#DC2626" else "#2563EB")
+                            Color.parseColor(if (isRun) "#A63D2F" else "#A9502E")
                         )
                     }
                 }
@@ -558,7 +558,7 @@ class MainActivity : AppCompatActivity() {
                         val cur = NodeConfig.load(this@MainActivity)
                         btnToggleLocalMcp.text = getString(if (isRun) R.string.btn_stop_local else R.string.btn_start_local)
                         btnToggleLocalMcp.backgroundTintList = ColorStateList.valueOf(
-                            Color.parseColor(if (isRun) "#DC2626" else "#10B981")
+                            Color.parseColor(if (isRun) "#A63D2F" else "#4F6B36")
                         )
                         val bind = if (cur.localMcpAllowLan) "0.0.0.0:${cur.localMcpPort}" else "127.0.0.1:${cur.localMcpPort}"
                         tvLocalMcpStatus.text = if (isRun) {
@@ -566,7 +566,7 @@ class MainActivity : AppCompatActivity() {
                         } else {
                             getString(R.string.status_local_stopped)
                         }
-                        tvLocalMcpStatus.setTextColor(Color.parseColor(if (isRun) "#34D399" else "#E2E8F0"))
+                        tvLocalMcpStatus.setTextColor(Color.parseColor(if (isRun) "#4F6B36" else "#141413"))
                     }
                 }
                 launch {
@@ -647,7 +647,7 @@ class MainActivity : AppCompatActivity() {
                 when (st) {
                     AddonStatus.NotInstalled -> {
                         tvStatus.text = getString(R.string.addon_not_installed, kind.approxSizeLabel)
-                        tvStatus.setTextColor(Color.parseColor("#94A3B8"))
+                        tvStatus.setTextColor(Color.parseColor("#6B6A63"))
                         tvStatus.setOnClickListener(null)
                         btnAction.isEnabled = true
                         btnAction.text = getString(R.string.btn_addon_download)
@@ -655,13 +655,13 @@ class MainActivity : AppCompatActivity() {
                     }
                     is AddonStatus.Downloading -> {
                         tvStatus.text = getString(R.string.addon_downloading, st.percent)
-                        tvStatus.setTextColor(Color.parseColor("#FBBF24"))
+                        tvStatus.setTextColor(Color.parseColor("#7A4E0E"))
                         btnAction.isEnabled = false
                         btnDel.visibility = View.GONE
                     }
                     AddonStatus.Installed -> {
                         tvStatus.text = getString(R.string.addon_installed)
-                        tvStatus.setTextColor(Color.parseColor("#93C5FD"))
+                        tvStatus.setTextColor(Color.parseColor("#8A3C1F"))
                         tvStatus.setOnClickListener(null)
                         btnAction.isEnabled = true
                         btnAction.text = getString(R.string.btn_addon_start)
@@ -669,14 +669,14 @@ class MainActivity : AppCompatActivity() {
                     }
                     AddonStatus.Starting -> {
                         tvStatus.text = getString(R.string.addon_starting)
-                        tvStatus.setTextColor(Color.parseColor("#FBBF24"))
+                        tvStatus.setTextColor(Color.parseColor("#7A4E0E"))
                         btnAction.isEnabled = true
                         btnAction.text = getString(R.string.btn_addon_stop)
                         btnDel.visibility = View.VISIBLE
                     }
                     is AddonStatus.Running -> {
                         tvStatus.text = getString(R.string.addon_running, st.publicUrl)
-                        tvStatus.setTextColor(Color.parseColor("#34D399"))
+                        tvStatus.setTextColor(Color.parseColor("#4F6B36"))
                         tvStatus.setOnClickListener {
                             copyToClipboard(kind.id, st.publicUrl)
                             Toast.makeText(this@MainActivity, getString(R.string.toast_url_copied), Toast.LENGTH_SHORT).show()
@@ -687,7 +687,7 @@ class MainActivity : AppCompatActivity() {
                     }
                     is AddonStatus.AuthRequired -> {
                         tvStatus.text = "${getString(R.string.addon_auth_needed)}: ${st.loginUrl}"
-                        tvStatus.setTextColor(Color.parseColor("#FBBF24"))
+                        tvStatus.setTextColor(Color.parseColor("#7A4E0E"))
                         tvStatus.setOnClickListener {
                             copyToClipboard("tailscale_login", st.loginUrl)
                             Toast.makeText(this@MainActivity, getString(R.string.toast_url_copied), Toast.LENGTH_SHORT).show()
@@ -698,7 +698,7 @@ class MainActivity : AppCompatActivity() {
                     }
                     is AddonStatus.Error -> {
                         tvStatus.text = st.message
-                        tvStatus.setTextColor(Color.parseColor("#F87171"))
+                        tvStatus.setTextColor(Color.parseColor("#A63D2F"))
                         btnAction.isEnabled = true
                         btnAction.text = getString(R.string.btn_addon_download)
                         btnDel.visibility = View.VISIBLE
@@ -714,8 +714,8 @@ class MainActivity : AppCompatActivity() {
         return EditText(this).apply {
             hint = getString(hintRes)
             setText(initial)
-            setTextColor(Color.parseColor("#F8FAFC"))
-            setHintTextColor(Color.parseColor("#64748B"))
+            setTextColor(Color.parseColor("#141413"))
+            setHintTextColor(Color.parseColor("#6B6A63"))
             setBackgroundResource(R.drawable.bg_input)
             textSize = 13.5f
             isSingleLine = true
@@ -802,7 +802,7 @@ class MainActivity : AppCompatActivity() {
             tabs.forEachIndexed { i, tv ->
                 val active = (i == index)
                 tv.setBackgroundResource(if (active) R.drawable.bg_segment_active else 0)
-                tv.setTextColor(Color.parseColor(if (active) "#F8FAFC" else "#94A3B8"))
+                tv.setTextColor(Color.parseColor(if (active) "#141413" else "#6B6A63"))
             }
             panels.forEachIndexed { i, v ->
                 v.visibility = if (i == index) View.VISIBLE else View.GONE
