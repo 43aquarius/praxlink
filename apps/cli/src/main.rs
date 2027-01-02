@@ -728,7 +728,7 @@ async fn start_hub(
 
     tracing::info!("Server ready on http://{}", listen);
     let addons_shutdown = addons.clone();
-    axum::serve(listener, app)
+    axum::serve(listener, app.into_make_service_with_connect_info::<std::net::SocketAddr>())
         .with_graceful_shutdown(async move {
             let _ = tokio::signal::ctrl_c().await;
             tracing::info!("Shutting down PraxLink and stopping active tunnel addons...");

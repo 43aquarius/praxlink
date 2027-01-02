@@ -246,34 +246,40 @@ fn extract_bearer(headers: &HeaderMap) -> Option<&str> {
 /// - Otherwise allow only direct local loopback requests (no `X-Forwarded-For`, loopback `Host`,
 ///   and absent or loopback `Origin`), keeping the embedded console seamless while
 ///   blocking cross-origin CSRF, DNS rebinding, and unauthenticated remote/proxied access.
+/// Tokenless access is only for a TCP peer on this machine. `Host` and `Origin` are
+/// client-controlled, so they are checked on top of the peer address, never instead of it.
+fn tokenless_allowed(peer: Option<std::net::SocketAddr>, headers: &axum::http::HeaderMap) -> bool {
+    if !peer.is_some_and(|p| p.ip().to_canonical().is_loopback()) {
+        return false;
+    }
+    if headers.contains_key("x-forwarded-for") || headers.contains_key("forwarded") {
+        return false;
+    }
+    if let Some(host) = headers.get(header::HOST).and_then(|v| v.to_str().ok()) {
+        if !is_loopback_host(host) {
+            return false;
+        }
+    }
+    headers.get(header::ORIGIN).map_or(true, |o| is_loopback_origin(o))
+}
+
 async fn require_local_or_bearer(
     State(state): State<HubState>,
     req: Request,
     next: Next,
 ) -> Result<Response, StatusCode> {
-    let headers = req.headers();
-    if extract_bearer(headers)
+    let bearer_ok = extract_bearer(req.headers())
         .map(|tok| state.auth.verify_admin(tok))
-        .unwrap_or(false)
-    {
-        return Ok(next.run(req).await);
+        .unwrap_or(false);
+    let peer = req
+        .extensions()
+        .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+        .map(|c| c.0);
+    if bearer_ok || tokenless_allowed(peer, req.headers()) {
+        Ok(next.run(req).await)
+    } else {
+        Err(StatusCode::UNAUTHORIZED)
     }
-
-    if headers.contains_key("x-forwarded-for") || headers.contains_key("forwarded") {
-        return Err(StatusCode::UNAUTHORIZED);
-    }
-    if let Some(host) = headers.get(header::HOST).and_then(|v| v.to_str().ok()) {
-        if !is_loopback_host(host) {
-            return Err(StatusCode::UNAUTHORIZED);
-        }
-    }
-    if let Some(origin) = headers.get(header::ORIGIN) {
-        if !is_loopback_origin(origin) {
-            return Err(StatusCode::UNAUTHORIZED);
-        }
-    }
-
-    Ok(next.run(req).await)
 }
 
 pub fn build_router(state: HubState) -> Router {
@@ -1689,7 +1695,7 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         tokio::spawn(async move {
-            axum::serve(listener, app).await.unwrap();
+            axum::serve(listener, app.into_make_service_with_connect_info::<std::net::SocketAddr>()).await.unwrap();
         });
         (format!("http://{}", addr), ws, state)
     }
@@ -1734,6 +1740,19 @@ mod tests {
         assert_eq!(r_path.status(), reqwest::StatusCode::OK);
 
         let _ = std::fs::remove_dir_all(&ws);
+    }
+
+    #[test]
+    fn tokenless_access_requires_a_loopback_peer() {
+        let mut h = axum::http::HeaderMap::new();
+        h.insert("host", "127.0.0.1:8765".parse().unwrap());
+        let addr = |s: &str| Some(s.parse::<std::net::SocketAddr>().unwrap());
+        assert!(super::tokenless_allowed(addr("127.0.0.1:5000"), &h));
+        assert!(super::tokenless_allowed(addr("[::1]:5000"), &h));
+        assert!(super::tokenless_allowed(addr("[::ffff:127.0.0.1]:5000"), &h));
+        // A forged Host header from another machine must not pass.
+        assert!(!super::tokenless_allowed(addr("203.0.113.10:5000"), &h));
+        assert!(!super::tokenless_allowed(None, &h));
     }
 
     #[tokio::test]
